@@ -213,6 +213,17 @@ defmodule ModBoss.TelemetryTest do
       assert req_meta.attempt == 1
     end
 
+    test "excludes gaps that don't fit in a batch from gap ranges", %{device: device} do
+      # alpha(1) + gap(2-4) + echo(5) is 5 addresses, which exceeds max_batch: 4
+      set_objects(device, %{{:holding_register, 1} => 10, {:holding_register, 5} => 50})
+
+      {:ok, %{alpha: 10, echo: 50}} =
+        ModBoss.read(GapSchema, [:alpha, :echo], read_func(device), max_gap: 10, max_batch: 4)
+
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
     test "reports zero gap ranges without max_gap", %{device: device} do
       set_objects(device, %{
         {:holding_register, 1} => 10,
