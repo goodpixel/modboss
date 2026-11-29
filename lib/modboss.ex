@@ -227,17 +227,18 @@ defmodule ModBoss do
     {supported, unsupported} =
       mappings
       |> Enum.sort_by(&{&1.type, &1.starting_address})
-      |> fill_gaps(module, opts)
       |> Enum.split_with(& &1.supported)
 
-    chunks = chunk_mappings(supported, opts.max_batch, :read)
+    evaluated = Map.new(mappings, &{&1.name, &1})
+    bridge_gap = &gap_mappings(module, &1, &2, evaluated, opts)
+    chunks = chunk_mappings(supported, opts.max_batch, :read, bridge_gap)
     {read_result, stats} = read_chunks(chunks, module, read_func, opts)
 
     stats =
       Map.merge(stats, %{
         batches: length(chunks),
         metadata: %{
-          gap_ranges: gap_ranges(supported),
+          gap_ranges: chunks |> List.flatten() |> gap_ranges(),
           unsupported_names: Enum.map(unsupported, & &1.name)
         }
       })
@@ -271,42 +272,31 @@ defmodule ModBoss do
     end)
   end
 
-  defguardp is_gap_eligible(mapping_before_gap, mapping_after_gap)
-            when mapping_before_gap.type == mapping_after_gap.type and
-                   mapping_before_gap.supported and mapping_after_gap.supported
-
-  defp fill_gaps(mappings, module, opts) do
-    Enum.reduce(mappings, [], fn
-      mapping, [prior_mapping | _] = acc when is_adjacent(prior_mapping, mapping) ->
-        [mapping | acc]
-
-      mapping, [prior_mapping | _] = acc when is_gap_eligible(prior_mapping, mapping) ->
-        if Mapping.gap_size(prior_mapping, mapping) <= Map.fetch!(opts.max_gap, mapping.type) do
-          gap = get_gap_mappings(module, prior_mapping, mapping, opts.context)
-          [mapping | Enum.reduce(gap, acc, fn gap_mapping, priors -> [gap_mapping | priors] end)]
-        else
-          [mapping | acc]
-        end
-
-      mapping, acc ->
-        [mapping | acc]
-    end)
-    |> Enum.reverse()
+  # Returns the mappings that fill the gap between `prior` and `next`, or nil if the gap can't be
+  # bridged
+  defp gap_mappings(module, prior, next, evaluated, opts) do
+    if Mapping.gap_size(prior, next) <= Map.fetch!(opts.max_gap, next.type) do
+      get_gap_mappings(module, prior, next, evaluated, opts.context)
+    end
   end
 
-  defp get_gap_mappings(module, prior, next, context) do
+  # `evaluated` holds requested mappings whose support was already evaluated, so we don't evaluate
+  # their `:if` conditions again
+  defp get_gap_mappings(module, prior, next, evaluated, context) do
     gap_mappings =
       prior
       |> Schema.contiguous_mappings(module)
-      |> Stream.map(&Mapping.evaluate_support(&1, context))
+      |> Stream.map(fn mapping ->
+        Map.get_lazy(evaluated, mapping.name, fn -> Mapping.evaluate_support(mapping, context) end)
+      end)
       |> Enum.take_while(fn mapping ->
         mapping.gap_safe and mapping.supported and address_after(mapping) <= next.starting_address
       end)
 
     # Only return mappings if we can completely fill the gap
     case List.last(gap_mappings) do
-      nil -> []
-      last -> if address_after(last) == next.starting_address, do: gap_mappings, else: []
+      nil -> nil
+      last -> if address_after(last) == next.starting_address, do: gap_mappings
     end
   end
 
@@ -756,8 +746,15 @@ defmodule ModBoss do
   defp validate!(%{context: c} = opts, :context) when is_map(c), do: opts
   defp validate!(opts, opt), do: raise("Invalid option #{inspect([{opt, opts[opt]}])}.")
 
-  @spec chunk_mappings([Mapping.t()], max_batch(), mode()) :: [[Mapping.t()]]
-  defp chunk_mappings(mappings, max_batch, mode) do
+  # `bridge_gap` returns the mappings that fill the gap between two mappings, or nil if the gap
+  # can't be bridged. Gaps are only bridged when the filled span fits in the current batch.
+  @spec chunk_mappings(
+          [Mapping.t()],
+          max_batch(),
+          mode(),
+          (Mapping.t(), Mapping.t() -> [Mapping.t()] | nil)
+        ) :: [[Mapping.t()]]
+  defp chunk_mappings(mappings, max_batch, mode, bridge_gap \\ fn _prior, _next -> nil end) do
     initial_acc = {_mappings = [], _address_count = 0}
 
     chunk_fun = fn
@@ -773,10 +770,18 @@ defmodule ModBoss do
             {:cont, {[mapping], mapping.address_count}}
 
           {[prior_mapping | _] = mappings, running_count} ->
-            total_addresses = running_count + mapping.address_count
+            total_addresses =
+              running_count + address_after(mapping) - address_after(prior_mapping)
 
-            if total_addresses <= max_chunk and Mapping.is_adjacent(prior_mapping, mapping) do
-              {:cont, {[mapping | mappings], total_addresses}}
+            gap =
+              cond do
+                total_addresses > max_chunk -> nil
+                Mapping.is_adjacent(prior_mapping, mapping) -> []
+                true -> bridge_gap.(prior_mapping, mapping)
+              end
+
+            if gap do
+              {:cont, {[mapping | Enum.reverse(gap, mappings)], total_addresses}}
             else
               chunk_to_emit = Enum.reverse(mappings)
               new_chunk = {[mapping], mapping.address_count}

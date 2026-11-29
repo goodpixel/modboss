@@ -1671,7 +1671,7 @@ defmodule ModBossTest do
 
       # max_batch_reads: 6 means we can read at most 6 addresses in one request.
       # group_1 (2 addrs) + gap (3 addrs) + group_2 (2 addrs) = 7, which exceeds 6.
-      # So they must be split into two reads, even though the gap is allowed.
+      # So they must be split into two reads (without the gap), even though the gap is allowed.
       Code.compile_string("""
       defmodule #{schema} do
         use ModBoss.Schema, max_batch_reads: [holding_register: 6]
@@ -1689,10 +1689,93 @@ defmodule ModBossTest do
       set_objects(device, values)
 
       {:ok, result} =
-        ModBoss.read(schema, [:group_1, :group_2], read_func(device), max_gap: 5)
+        ModBoss.read(schema, [:group_1, :group_2], reporting_read_func(device), max_gap: 5)
 
       assert 2 = get_read_count(device)
+      assert_received {:read, :holding_register, 0, 2}
+      assert_received {:read, :holding_register, 5, 2}
       assert %{group_1: [0, 1], group_2: [5, 6]} = result
+    end
+
+    test "bridges a gap when the filled span fits exactly in one batch" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 0..1, :group_1
+          holding_register 2..4, :filler
+          holding_register 5..6, :group_2
+        end
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, Enum.into(0..6, %{}, fn i -> {{:holding_register, i}, i} end))
+
+      {:ok, _result} =
+        ModBoss.read(schema, [:group_1, :group_2], reporting_read_func(device),
+          max_gap: 3,
+          max_batch: 7
+        )
+
+      assert 1 = get_read_count(device)
+      assert_received {:read, :holding_register, 0, 7}
+    end
+
+    test "doesn't bridge a gap when it wouldn't fit in the current batch" do
+      schema = unique_module()
+
+      # foo + bar fill 2 of the 3 addresses allowed per batch, so the gap and baz don't fit.
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 0, :foo
+          holding_register 1, :bar
+          holding_register 2, :filler
+          holding_register 3, :baz
+        end
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, Enum.into(0..3, %{}, fn i -> {{:holding_register, i}, i} end))
+
+      {:ok, _result} =
+        ModBoss.read(schema, [:foo, :bar, :baz], reporting_read_func(device),
+          max_gap: 1,
+          max_batch: 3
+        )
+
+      assert 2 = get_read_count(device)
+      assert_received {:read, :holding_register, 0, 2}
+      assert_received {:read, :holding_register, 3, 1}
+    end
+
+    test "doesn't raise when an unrequested gap mapping exceeds the max batch size" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2..5, :filler
+          holding_register 6, :bar
+        end
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, %{{:holding_register, 1} => 1, {:holding_register, 6} => 6})
+
+      assert {:ok, %{foo: 1, bar: 6}} =
+               ModBoss.read(schema, [:foo, :bar], read_func(device), max_gap: 4, max_batch: 2)
     end
 
     test "`gap_safe: false` mappings can still be read when explicitly requested" do
@@ -2946,6 +3029,16 @@ defmodule ModBossTest do
 
   defp unreachable_callback do
     fn _type, _starting_address, _count_or_values -> flunk("callback should not be invoked") end
+  end
+
+  # Like read_func/1, but also sends each request to the test process
+  defp reporting_read_func(device) when is_pid(device) do
+    read = read_func(device)
+
+    fn type, starting_address, count ->
+      send(self(), {:read, type, starting_address, count})
+      read.(type, starting_address, count)
+    end
   end
 
   defp read_func(device) when is_pid(device) do
