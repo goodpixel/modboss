@@ -1,6 +1,17 @@
 defmodule ModBossTest do
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
   import ModBoss.CallbackHelpers
+
+  @error_reasons [
+    :an_atom,
+    42,
+    nil,
+    [:a, :list],
+    {:a, :tuple},
+    %{a: :map},
+    %ArgumentError{message: "an exception"}
+  ]
 
   @readable_types [:holding_register, :input_register, :coil, :discrete_input]
   @writeable_types [:holding_register, :coil]
@@ -1205,6 +1216,59 @@ defmodule ModBossTest do
 
       message = "Failed to decode :nope. Not sure what to do with 33."
       assert {:error, ^message} = ModBoss.read(schema, [:yep, :nope], read_func(device))
+    end
+
+    test "accepts any error reason from a decode function" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing
+        end
+
+        def decode_thing(_value, metadata), do: {:error, metadata.context.reason}
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, %{{:holding_register, 1} => 0})
+
+      for reason <- @error_reasons do
+        {result, log} =
+          with_log(fn ->
+            ModBoss.read(schema, :foo, read_func(device), context: %{reason: reason})
+          end)
+
+        assert result == {:error, "Failed to decode :foo. #{inspect(reason)}"}
+        assert log == ""
+      end
+    end
+
+    test "warns when a decode function returns something other than an ok/error tuple" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing
+        end
+
+        def decode_thing(_value), do: :oops
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, %{{:holding_register, 1} => 0})
+
+      {result, log} = with_log(fn -> ModBoss.read(schema, :foo, read_func(device)) end)
+
+      assert {:error, "Failed to decode :foo. :oops"} = result
+      assert log =~ "Decoding :foo should return {:ok, term()} or {:error, term()}"
     end
 
     test "allows reading of 'raw' values" do
@@ -2611,6 +2675,53 @@ defmodule ModBossTest do
 
       assert {:error, message} = ModBoss.write(schema, %{switch: :on}, write_func(device))
       assert message =~ "encode_toggle"
+    end
+
+    test "accepts any error reason from an encode function" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(_value, metadata), do: {:error, metadata.context.reason}
+      end
+      """)
+
+      for reason <- @error_reasons do
+        {result, log} =
+          with_log(fn ->
+            ModBoss.write(schema, [foo: 1], unreachable_callback(), context: %{reason: reason})
+          end)
+
+        assert result == {:error, "Failed to encode :foo. #{inspect(reason)}"}
+        assert log == ""
+      end
+    end
+
+    test "warns when an encode function returns something other than an ok/error tuple" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(_value), do: :oops
+      end
+      """)
+
+      {result, log} = with_log(fn -> ModBoss.write(schema, [foo: 1], unreachable_callback()) end)
+
+      assert {:error, "Failed to encode :foo. :oops"} = result
+      assert log =~ "Encoding :foo should return {:ok, term()} or {:error, term()}"
     end
 
     test "returns an error if the number of values doesn't match the number of mapped addresses" do

@@ -26,6 +26,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   accepted).
 - Duplicate object types in `:max_gap` now raise a `RuntimeError` (previously the last one
   won), and errors for unrecognized types list the valid ones.
+- Encode/decode functions may now return `{:error, reason}` with any `reason`, not just a string.
 
 ### Added
 

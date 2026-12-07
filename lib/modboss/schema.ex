@@ -45,7 +45,7 @@ defmodule ModBoss.Schema do
 
   Use the 2-arity version when you need access to metadata (e.g. address count,
   mapping name, or user-provided context). Both must return either
-  `{:ok, encoded_value}` or `{:error, message}`.
+  `{:ok, encoded_value}` or `{:error, reason}`, where `reason` can be any term.
 
   The same applies to decode functions: define either `decode_on_off/1` (accepts
   the encoded value) or `decode_on_off/2` (accepts the encoded value and

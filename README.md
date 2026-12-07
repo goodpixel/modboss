@@ -41,7 +41,7 @@ from another module—such as those provided out of the box by `ModBoss.Encoding
 See `ModBoss.Schema` for details.
 
 Decode functions will receive the values to decode and must return
-`{:ok, decoded}` or `{:error, message}`.
+`{:ok, decoded}` or `{:error, reason}`, where `reason` can be any term.
 ```elixir
 defmodule MyDevice.Schema do
   use ModBoss.Schema

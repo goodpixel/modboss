@@ -854,12 +854,12 @@ defmodule ModBoss do
           updated_mapping = %{mapping | encoded_value: encoded_value}
           {:cont, {:ok, [updated_mapping | acc]}}
 
-        {:error, error} when is_binary(error) ->
-          message = "Failed to encode #{inspect(mapping.name)}. #{error}"
+        {:error, reason} ->
+          message = "Failed to encode #{inspect(mapping.name)}. #{format_reason(reason)}"
           {:halt, {:error, message}}
 
         other ->
-          "Encoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, string()}"
+          "Encoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, term()}"
           |> Logger.warning()
 
           {:halt, {:error, "Failed to encode #{inspect(mapping.name)}. #{inspect(other)}"}}
@@ -913,12 +913,12 @@ defmodule ModBoss do
             updated_mapping = %{mapping | value: decoded_value}
             {:cont, {:ok, [updated_mapping | acc]}}
 
-          {:error, error} when is_binary(error) ->
-            message = "Failed to decode #{inspect(mapping.name)}. #{error}"
+          {:error, reason} ->
+            message = "Failed to decode #{inspect(mapping.name)}. #{format_reason(reason)}"
             {:halt, {:error, message}}
 
           other ->
-            "Decoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, string()}"
+            "Decoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, term()}"
             |> Logger.warning()
 
             {:halt, {:error, "Failed to decode #{inspect(mapping.name)}. #{inspect(other)}"}}
@@ -928,6 +928,10 @@ defmodule ModBoss do
         {:cont, {:ok, [mapping | acc]}}
     end)
   end
+
+  # Encode/decode functions may return any error reason
+  defp format_reason(reason) when is_binary(reason), do: reason
+  defp format_reason(reason), do: inspect(reason)
 
   defp decode_value(%Mapping{} = mapping, context) do
     with {module, function, args} <- get_decode_mfa(mapping, context) do
