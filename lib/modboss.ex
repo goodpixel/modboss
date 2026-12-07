@@ -732,6 +732,12 @@ defmodule ModBoss do
 
   @spec chunk_mappings(mode(), module(), [Mapping.t()], map()) :: [[Mapping.t()]]
   defp chunk_mappings(mode, module, mappings, opts) do
+    for %Mapping{supported: true} = mapping <- mappings,
+        max_chunk = Map.fetch!(opts.max_batch, mapping.type),
+        mapping.address_count > max_chunk do
+      raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
+    end
+
     initial_acc = {_mappings = [], _address_count = 0}
 
     after_fun = fn
@@ -739,22 +745,16 @@ defmodule ModBoss do
       {mappings, _address_count} -> {:cont, Enum.reverse(mappings), :ignored}
     end
 
-    for %Mapping{supported: true} = mapping <- mappings,
-        max_chunk = Map.fetch!(opts.max_batch, mapping.type),
-        mapping.address_count > max_chunk do
-      raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
-    end
-
     mappings
     |> Enum.group_by(& &1.type)
     |> Enum.flat_map(fn {type, mappings_for_type} ->
       mappings_for_type
       |> Enum.sort_by(& &1.starting_address)
-      |> Enum.chunk_while(initial_acc, chunk_fun(module, mode, type, opts), after_fun)
+      |> Enum.chunk_while(initial_acc, chunk_fun(mode, module, type, opts), after_fun)
     end)
   end
 
-  defp chunk_fun(module, mode, type, opts) do
+  defp chunk_fun(mode, module, type, opts) do
     max_chunk = Map.fetch!(opts.max_batch, type)
     max_gap = if mode == :read, do: Map.fetch!(opts.max_gap, type), else: 0
 
