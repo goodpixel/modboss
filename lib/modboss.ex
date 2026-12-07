@@ -801,21 +801,21 @@ defmodule ModBoss do
 
   defp normalize_max_gap(nil), do: new_max_gaps(@default_max_gap)
   defp normalize_max_gap(size) when is_integer(size) and size >= 0, do: new_max_gaps(size)
+  defp normalize_max_gap(sizes) when is_map(sizes), do: normalize_max_gap(Map.to_list(sizes))
 
-  defp normalize_max_gap(sizes) when is_list(sizes) or is_map(sizes) do
-    max_gaps =
-      Enum.into(sizes, new_max_gaps(@default_max_gap), fn
-        {type, size} when is_integer(size) and size >= 0 -> {type, size}
-        {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
-      end)
-
-    {_sizes, unrecognized_type} = Map.split(max_gaps, @object_types)
-
-    if Map.keys(unrecognized_type) != [] do
-      raise "Invalid max_gap values: #{inspect(unrecognized_type)}"
+  defp normalize_max_gap(sizes) when is_list(sizes) do
+    if not Keyword.keyword?(sizes) do
+      raise "Invalid max_gap value: #{inspect(sizes)}"
     end
 
-    max_gaps
+    with {:error, invalid} <- Keyword.validate(sizes, @object_types) do
+      raise "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
+    end
+
+    Enum.into(sizes, new_max_gaps(@default_max_gap), fn
+      {type, size} when is_integer(size) and size >= 0 -> {type, size}
+      {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
+    end)
   end
 
   defp normalize_max_gap(value), do: raise("Invalid max_gap value: #{inspect(value)}")

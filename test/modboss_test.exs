@@ -1586,6 +1586,30 @@ defmodule ModBossTest do
       end
     end
 
+    test "raises when `:max_gap` is invalid" do
+      invalid = [
+        -1,
+        1.5,
+        "nope",
+        [:bogus],
+        [holding_registers: 1],
+        %{holding_registers: 1},
+        [holding_register: 1, holding_register: 2]
+      ]
+
+      for max_gap <- invalid do
+        assert_raise RuntimeError, ~r/Invalid max_gap/, fn ->
+          ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: max_gap)
+        end
+      end
+    end
+
+    test "lists the valid types when `:max_gap` has an unrecognized type" do
+      assert_raise RuntimeError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
+        ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: [holding_registers: 1])
+      end
+    end
+
     test "`gap_safe: false` prevents a mapping's addresses from being included in a gap read" do
       schema = unique_module()
 
