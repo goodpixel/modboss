@@ -24,6 +24,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Unrecognized or duplicate opts passed to `ModBoss.read/4` and `ModBoss.write/4` now raise
   an `ArgumentError` (previously a `RuntimeError` for unrecognized opts; duplicates were
   accepted).
+- Duplicate object types in `:max_gap` now raise a `RuntimeError` (previously the last one
+  won), and errors for unrecognized types list the valid ones.
 
 ### Added
 
