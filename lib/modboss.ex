@@ -12,14 +12,13 @@ defmodule ModBoss do
   """
 
   require Logger
-  import ModBoss.Mapping, only: [is_adjacent: 2]
+  require ModBoss.Mapping
 
   alias ModBoss.Mapping
   alias ModBoss.Schema
 
   @typep mode :: :read | :write
   @typep access :: :readable | :writable | :any
-  @typep max_batch :: %{atom() => pos_integer()}
 
   @type read_func :: (Mapping.object_type(),
                       starting_address :: Mapping.address(),
@@ -224,21 +223,15 @@ defmodule ModBoss do
   defp read_mappings(module, mappings, read_func, opts) do
     mappings = Enum.map(mappings, &Mapping.evaluate_support(&1, opts.context))
 
-    {supported, unsupported} =
-      mappings
-      |> Enum.sort_by(&{&1.type, &1.starting_address})
-      |> fill_gaps(module, opts)
-      |> Enum.split_with(& &1.supported)
-
-    chunks = chunk_mappings(supported, opts.max_batch, :read)
+    chunks = chunk_mappings(:read, module, mappings, opts)
     {read_result, stats} = read_chunks(chunks, module, read_func, opts)
 
     stats =
       Map.merge(stats, %{
         batches: length(chunks),
         metadata: %{
-          gap_ranges: gap_ranges(supported),
-          unsupported_names: Enum.map(unsupported, & &1.name)
+          gap_ranges: gap_ranges(chunks),
+          unsupported_names: mappings |> Enum.reject(& &1.supported) |> Enum.map(& &1.name)
         }
       })
 
@@ -254,47 +247,25 @@ defmodule ModBoss do
     {result, stats}
   end
 
-  defp gap_ranges(sorted_mappings) do
-    sorted_mappings
+  defp gap_ranges(chunks) do
+    chunks
+    |> List.flatten()
     |> Enum.reduce([], fn
       %{requested: true}, acc ->
         acc
 
-      mapping, [{prior, type, start, count} | rest] when is_adjacent(prior, mapping) ->
-        [{mapping, type, start, count + mapping.address_count} | rest]
+      mapping, [{prior, start, count} | rest] when Mapping.is_adjacent(prior, mapping) ->
+        [{mapping, start, count + mapping.address_count} | rest]
 
       mapping, acc ->
-        [{mapping, mapping.type, mapping.starting_address, mapping.address_count} | acc]
+        [{mapping, mapping.starting_address, mapping.address_count} | acc]
     end)
-    |> Enum.reduce([], fn {_mapping, type, start, count}, acc ->
-      [{type, start, count} | acc]
+    |> Enum.reduce([], fn {mapping, start, count}, acc ->
+      [{mapping.type, start, count} | acc]
     end)
   end
 
-  defguardp is_gap_eligible(mapping_before_gap, mapping_after_gap)
-            when mapping_before_gap.type == mapping_after_gap.type and
-                   mapping_before_gap.supported and mapping_after_gap.supported
-
-  defp fill_gaps(mappings, module, opts) do
-    Enum.reduce(mappings, [], fn
-      mapping, [prior_mapping | _] = acc when is_adjacent(prior_mapping, mapping) ->
-        [mapping | acc]
-
-      mapping, [prior_mapping | _] = acc when is_gap_eligible(prior_mapping, mapping) ->
-        if Mapping.gap_size(prior_mapping, mapping) <= Map.fetch!(opts.max_gap, mapping.type) do
-          gap = get_gap_mappings(module, prior_mapping, mapping, opts.context)
-          [mapping | Enum.reduce(gap, acc, fn gap_mapping, priors -> [gap_mapping | priors] end)]
-        else
-          [mapping | acc]
-        end
-
-      mapping, acc ->
-        [mapping | acc]
-    end)
-    |> Enum.reverse()
-  end
-
-  defp get_gap_mappings(module, prior, next, context) do
+  defp bridgeable_gap_mappings(module, prior, next, context) do
     gap_mappings =
       prior
       |> Schema.contiguous_mappings(module)
@@ -310,19 +281,16 @@ defmodule ModBoss do
     end
   end
 
-  defp address_after(%Mapping{starting_address: start, address_count: length}), do: start + length
-
   defp read_chunks(chunks, module, read_func, opts) do
     initial_stats = %{callback_invocations: 0, retries: 0}
     initial = {{:ok, %{}}, initial_stats}
 
-    Enum.reduce_while(chunks, initial, fn batched_mappings, {{:ok, values}, stats} ->
-      [first_mapping | _rest] = batched_mappings
-      last_mapping = List.last(batched_mappings)
+    Enum.reduce_while(chunks, initial, fn mappings, {{:ok, values}, stats} ->
+      [first_mapping | _rest] = mappings
+      last_mapping = List.last(mappings)
 
       starting_address = first_mapping.starting_address
-      ending_address = last_mapping.starting_address + last_mapping.address_count - 1
-      address_count = ending_address - starting_address + 1
+      address_count = address_after(last_mapping) - starting_address
 
       {result, callback_attempts} =
         read_func
@@ -340,6 +308,8 @@ defmodule ModBoss do
       end
     end)
   end
+
+  defp address_after(%Mapping{starting_address: start, address_count: length}), do: start + length
 
   if Code.ensure_loaded?(:telemetry) do
     defp wrap_read_callback(read_func, module, opts) do
@@ -605,10 +575,16 @@ defmodule ModBoss do
       |> Enum.map(&Map.get(schema, &1, &1))
       |> Enum.split_with(&match?(%Mapping{}, &1))
 
+    duplicate_names = for {name, count} <- Enum.frequencies(mapping_names), count > 1, do: name
+
     cond do
       Enum.any?(unknown_names) ->
-        names = unknown_names |> Enum.map_join(", ", fn name -> inspect(name) end)
+        names = unknown_names |> Enum.map_join(", ", &inspect/1)
         {:error, "Unknown mapping(s) #{names} for #{inspect(module)}."}
+
+      Enum.any?(duplicate_names) ->
+        names = duplicate_names |> Enum.map_join(", ", &inspect/1)
+        {:error, "Duplicate mapping(s) #{names} for #{inspect(module)}."}
 
       access == :readable and Enum.any?(unreadable(mappings)) ->
         names = unreadable(mappings) |> Enum.map_join(", ", fn %{name: name} -> inspect(name) end)
@@ -652,14 +628,12 @@ defmodule ModBoss do
   end
 
   defp write_mappings(module, mappings, write_func, opts) do
-    mappings = Enum.map(mappings, &Mapping.evaluate_support(&1, opts.context))
-
     {supported, unsupported} =
       mappings
-      |> Enum.sort_by(& &1.starting_address)
+      |> Enum.map(&Mapping.evaluate_support(&1, opts.context))
       |> Enum.split_with(& &1.supported)
 
-    chunks = chunk_mappings(supported, opts.max_batch, :write)
+    chunks = chunk_mappings(:write, module, supported, opts)
     initial_stats = %{callback_invocations: 0, retries: 0}
 
     {write_result, stats} =
@@ -756,66 +730,83 @@ defmodule ModBoss do
   defp validate!(%{context: c} = opts, :context) when is_map(c), do: opts
   defp validate!(opts, opt), do: raise("Invalid option #{inspect([{opt, opts[opt]}])}.")
 
-  @spec chunk_mappings([Mapping.t()], max_batch(), mode()) :: [[Mapping.t()]]
-  defp chunk_mappings(mappings, max_batch, mode) do
+  @spec chunk_mappings(mode(), module(), [Mapping.t()], map()) :: [[Mapping.t()]]
+  defp chunk_mappings(mode, module, mappings, opts) do
     initial_acc = {_mappings = [], _address_count = 0}
 
-    chunk_fun = fn
-      %Mapping{supported: true} = mapping, acc ->
-        max_chunk = Map.fetch!(max_batch, mapping.type)
-
-        if mapping.address_count > max_chunk do
-          raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
-        end
-
-        case acc do
-          {_mappings = [], _running_count = 0} ->
-            {:cont, {[mapping], mapping.address_count}}
-
-          {[prior_mapping | _] = mappings, running_count} ->
-            total_addresses = running_count + mapping.address_count
-
-            if total_addresses <= max_chunk and Mapping.is_adjacent(prior_mapping, mapping) do
-              {:cont, {[mapping | mappings], total_addresses}}
-            else
-              chunk_to_emit = Enum.reverse(mappings)
-              new_chunk = {[mapping], mapping.address_count}
-              {:cont, chunk_to_emit, new_chunk}
-            end
-        end
+    after_fun = fn
+      {[], 0} = acc -> {:cont, acc}
+      {mappings, _address_count} -> {:cont, Enum.reverse(mappings), :ignored}
     end
 
-    after_fun = fn {mappings, _address_count} ->
-      {:cont, Enum.reverse(mappings), :ignored}
+    for %Mapping{supported: true} = mapping <- mappings,
+        max_chunk = Map.fetch!(opts.max_batch, mapping.type),
+        mapping.address_count > max_chunk do
+      raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
     end
 
     mappings
     |> Enum.group_by(& &1.type)
-    |> Enum.flat_map(fn {_type, mappings_for_type} ->
+    |> Enum.flat_map(fn {type, mappings_for_type} ->
       mappings_for_type
-      |> Enum.chunk_while(initial_acc, chunk_fun, after_fun)
+      |> Enum.sort_by(& &1.starting_address)
+      |> Enum.chunk_while(initial_acc, chunk_fun(module, mode, type, opts), after_fun)
     end)
+  end
+
+  defp chunk_fun(module, mode, type, opts) do
+    max_chunk = Map.fetch!(opts.max_batch, type)
+    max_gap = if mode == :read, do: Map.fetch!(opts.max_gap, type), else: 0
+
+    fn
+      %Mapping{supported: false}, {[], 0} = acc ->
+        {:cont, acc}
+
+      %Mapping{supported: false}, {mappings, _} ->
+        {:cont, Enum.reverse(mappings), {[], 0}}
+
+      mapping, {[], 0} ->
+        {:cont, {[mapping], mapping.address_count}}
+
+      mapping, {[prior | _] = mappings, count} ->
+        gap_size = Mapping.gap_size(prior, mapping)
+        total = count + gap_size + mapping.address_count
+
+        cond do
+          total <= max_chunk and Mapping.is_adjacent(prior, mapping) ->
+            {:cont, {[mapping | mappings], total}}
+
+          total <= max_chunk and gap_size <= max_gap ->
+            case bridgeable_gap_mappings(module, prior, mapping, opts.context) do
+              [] -> {:cont, Enum.reverse(mappings), {[mapping], mapping.address_count}}
+              gap_mappings -> {:cont, {[mapping | Enum.reverse(gap_mappings, mappings)], total}}
+            end
+
+          true ->
+            {:cont, Enum.reverse(mappings), {[mapping], mapping.address_count}}
+        end
+    end
   end
 
   @default_max_gap 0
 
   defp normalize_max_gap(nil), do: new_max_gaps(@default_max_gap)
   defp normalize_max_gap(size) when is_integer(size) and size >= 0, do: new_max_gaps(size)
+  defp normalize_max_gap(sizes) when is_map(sizes), do: normalize_max_gap(Map.to_list(sizes))
 
-  defp normalize_max_gap(sizes) when is_list(sizes) or is_map(sizes) do
-    max_gaps =
-      Enum.into(sizes, new_max_gaps(@default_max_gap), fn
-        {type, size} when is_integer(size) and size >= 0 -> {type, size}
-        {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
-      end)
-
-    {_sizes, unrecognized_type} = Map.split(max_gaps, @object_types)
-
-    if Map.keys(unrecognized_type) != [] do
-      raise "Invalid max_gap values: #{inspect(unrecognized_type)}"
+  defp normalize_max_gap(sizes) when is_list(sizes) do
+    if not Keyword.keyword?(sizes) do
+      raise "Invalid max_gap value: #{inspect(sizes)}"
     end
 
-    max_gaps
+    with {:error, invalid} <- Keyword.validate(sizes, @object_types) do
+      raise "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
+    end
+
+    Enum.into(sizes, new_max_gaps(@default_max_gap), fn
+      {type, size} when is_integer(size) and size >= 0 -> {type, size}
+      {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
+    end)
   end
 
   defp normalize_max_gap(value), do: raise("Invalid max_gap value: #{inspect(value)}")

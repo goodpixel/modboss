@@ -98,8 +98,9 @@ defmodule ModBoss.Schema do
   > Conditional mappings determined to be **unsupported** for the given context
   > are considered gap _unsafe_.
 
-  `ModBoss.Telemetry` exposes an `:unsupported` metric to track which mappings were
-  excluded from any given read or write.
+  To track which mappings were excluded from any given read or write, see the
+  `unsupported_names` metadata on the `[:modboss, :read | :write, :stop]` events
+  (documented in `ModBoss.Telemetry`).
 
   ## Batch sizes
 

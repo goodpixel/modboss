@@ -213,6 +213,187 @@ defmodule ModBoss.TelemetryTest do
       assert req_meta.attempt == 1
     end
 
+    test "doesn't bridge gaps that don't fit in a batch", %{device: device} do
+      # alpha(1) + gap(2-4) + echo(5) is 5 addresses
+      # The gap would be allowed by max_gap: 10, but we can't bridge the gap
+      # while honoring max_batch: 4, so we shouldn't try.
+      set_objects(device, %{
+        {:holding_register, 1} => 10,
+        {:holding_register, 5} => 50
+      })
+
+      {:ok, %{alpha: 10, echo: 50}} =
+        ModBoss.read(GapSchema, [:alpha, :echo], read_func(device), max_gap: 10, max_batch: 4)
+
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't report a gap larger than max_gap" do
+      {:ok, _} = ModBoss.read(GapSchema, [:alpha, :echo], zero_read_func(), max_gap: 2)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 5, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "only reports gaps that fit in the batch along with the mappings before them" do
+      # alpha(1) + gap(2) + charlie(3) fills a batch of 3, so the gap at 4 can't be bridged
+      {:ok, _} =
+        ModBoss.read(GapSchema, [:alpha, :charlie, :echo], zero_read_func(),
+          max_gap: 10,
+          max_batch: 3
+        )
+
+      assert received_read_requests() == [{:holding_register, 1, 3}, {:holding_register, 5, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == [{:holding_register, 2, 1}]
+    end
+
+    test "doesn't report a gap containing an unsupported mapping" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2, :unsupported, if: fn _ctx -> false end
+          holding_register 3, :bar
+        end
+      end
+      """)
+
+      {:ok, _} = ModBoss.read(schema, [:foo, :bar], zero_read_func(), max_gap: 10)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 3, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't report a gap containing a requested unsupported mapping" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2, :unsupported, if: fn _ctx -> false end
+          holding_register 3, :bar
+        end
+      end
+      """)
+
+      {:ok, _} = ModBoss.read(schema, [:foo, :unsupported, :bar], zero_read_func(), max_gap: 10)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 3, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't report a gap containing a `gap_safe: false` mapping" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2, :unsafe, gap_safe: false
+          holding_register 3, :bar
+        end
+      end
+      """)
+
+      {:ok, _} = ModBoss.read(schema, [:foo, :bar], zero_read_func(), max_gap: 10)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 3, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't report a gap containing a write-only mapping" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2, :write_only, mode: :w
+          holding_register 3, :bar
+        end
+      end
+      """)
+
+      {:ok, _} = ModBoss.read(schema, [:foo, :bar], zero_read_func(), max_gap: 10)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 3, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't report a gap containing an unmapped address" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+          holding_register 2, :filler
+          holding_register 4, :bar
+        end
+      end
+      """)
+
+      {:ok, _} = ModBoss.read(schema, [:foo, :bar], zero_read_func(), max_gap: 10)
+
+      assert received_read_requests() == [{:holding_register, 1, 1}, {:holding_register, 4, 1}]
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert stop_metadata.gap_ranges == []
+    end
+
+    test "doesn't merge gap ranges across object types" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          coil 0, :coil_0
+          coil 1, :coil_1
+          coil 2, :coil_2
+          coil 3, :coil_3
+
+          holding_register 0, :hr_0
+          holding_register 1, :hr_1
+          holding_register 2, :hr_2
+          holding_register 3, :hr_3
+        end
+      end
+      """)
+
+      {:ok, _} =
+        ModBoss.read(schema, [:coil_0, :coil_2, :hr_1, :hr_3], zero_read_func(), max_gap: 1)
+
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert Enum.sort(stop_metadata.gap_ranges) == [{:coil, 1, 1}, {:holding_register, 2, 1}]
+
+      {:ok, _} =
+        ModBoss.read(schema, [:hr_0, :hr_2, :coil_1, :coil_3], zero_read_func(), max_gap: 1)
+
+      assert_receive {:telemetry, [:modboss, :read, :stop], _measurements, stop_metadata}
+      assert Enum.sort(stop_metadata.gap_ranges) == [{:coil, 2, 1}, {:holding_register, 1, 1}]
+    end
+
     test "reports zero gap ranges without max_gap", %{device: device} do
       set_objects(device, %{
         {:holding_register, 1} => 10,
@@ -874,6 +1055,25 @@ defmodule ModBoss.TelemetryTest do
         [single_value] -> {:ok, single_value}
         values when is_list(values) -> {:ok, values}
       end
+    end
+  end
+
+  # Reads 0 from every address
+  defp zero_read_func do
+    fn
+      _type, _starting_address, 1 -> {:ok, 0}
+      _type, _starting_address, count -> {:ok, List.duplicate(0, count)}
+    end
+  end
+
+  # Returns `{object_type, starting_address, address_count}` for each read request made so far
+  defp received_read_requests do
+    receive do
+      {:telemetry, [:modboss, :read_callback, :stop], _measurements, metadata} ->
+        request = {metadata.object_type, metadata.starting_address, metadata.address_count}
+        [request | received_read_requests()]
+    after
+      0 -> []
     end
   end
 
