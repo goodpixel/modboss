@@ -919,7 +919,7 @@ defmodule ModBoss.TelemetryTest do
       end
       """)
 
-      assert {:error, "Failed to encode :bad_encode. nope"} =
+      assert {:error, %ModBoss.EncodeError{reason: "nope"} = error} =
                ModBoss.write(schema, %{bad_encode: 1}, write_func(device))
 
       # Planning succeeds even though encoding (part of execution) fails afterward
@@ -927,7 +927,7 @@ defmodule ModBoss.TelemetryTest do
       assert start_metadata.requested_names == [:bad_encode]
 
       assert_receive {:telemetry, [:modboss, :write, :stop], stop_measurements, metadata}
-      assert metadata.result == {:error, "Failed to encode :bad_encode. nope"}
+      assert metadata.result == {:error, error}
       assert metadata.unsupported_names == []
 
       # The plan (1 batch) is known, but no callback ever ran

@@ -27,6 +27,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Duplicate object types in `:max_gap` now raise a `RuntimeError` (previously the last one
   won), and errors for unrecognized types list the valid ones.
 - Encode/decode functions may now return `{:error, reason}` with any `reason`, not just a string.
+- When an encode/decode function returns `{:error, reason}`, `ModBoss.read/4` now returns
+  `{:error, %ModBoss.DecodeError{}}`, and `ModBoss.write/4` and `ModBoss.encode/3`
+  return `{:error, %ModBoss.EncodeError{}}`, instead of an error message string.
+  Use `Exception.message/1` for the previous message text.
+- Schema bugs in encode/decode functions now raise `ModBoss.EncodeError` or `ModBoss.DecodeError`
+  instead of returning an error tuple.
 
 ### Added
 

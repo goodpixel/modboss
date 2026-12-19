@@ -11,9 +11,10 @@ defmodule ModBoss do
   `ModBoss.Telemetry` for all event names, measurements, and metadata.
   """
 
-  require Logger
   require ModBoss.Mapping
 
+  alias ModBoss.DecodeError
+  alias ModBoss.EncodeError
   alias ModBoss.Mapping
   alias ModBoss.Schema
 
@@ -150,7 +151,7 @@ defmodule ModBoss do
       {:ok, %{foo: [75], bar: [16706, 17152]}}
   """
   @spec read(module(), atom() | [atom()], read_func(), keyword()) ::
-          {:ok, any()} | {:error, any()}
+          {:ok, any()} | {:error, DecodeError.t() | String.t() | any()}
   def read(module, name_or_names, read_func, opts \\ []) do
     {names, opts} = evaluate_read_opts(module, name_or_names, opts)
 
@@ -238,8 +239,8 @@ defmodule ModBoss do
     result =
       with {:ok, values} <- read_result,
            {:ok, mappings_with_encoded_vals} <- hydrate_values(mappings, values),
-           {:ok, mappings_with_decoded_vals} <- maybe_decode(mappings_with_encoded_vals, opts) do
-        collect_results(mappings_with_decoded_vals, opts)
+           {:ok, with_decoded_vals} <- maybe_decode(module, mappings_with_encoded_vals, opts) do
+        collect_results(with_decoded_vals, opts)
       else
         {:error, _error} = error -> error
       end
@@ -443,14 +444,15 @@ defmodule ModBoss do
       iex> ModBoss.encode(MyDevice.Schema, foo: "Yay")
       {:ok, %{{:holding_register, 15} => 22881, {:holding_register, 16} => 30976}}
   """
-  @spec encode(module(), values(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  @spec encode(module(), values(), keyword()) ::
+          {:ok, map()} | {:error, EncodeError.t() | String.t()}
   def encode(module, values, opts \\ []) when is_atom(module) do
     opts = evaluate_encode_opts(opts)
 
     with {:ok, mappings} <- get_mappings(:any, module, get_keys(values)),
          mappings <- put_values(mappings, values),
          mappings <- Enum.filter(mappings, &Mapping.supported?(&1, opts.context)),
-         {:ok, mappings} <- encode_mappings(mappings, opts.context) do
+         {:ok, mappings} <- encode_mappings(module, mappings, opts.context) do
       {:ok, flatten_encoded_values(mappings)}
     end
   end
@@ -533,7 +535,8 @@ defmodule ModBoss do
       iex> ModBoss.write(MyDevice.Schema, [foo: 75, bar: "ABC"], write_func)
       :ok
   """
-  @spec write(module(), values(), write_func(), keyword()) :: :ok | {:error, any()}
+  @spec write(module(), values(), write_func(), keyword()) ::
+          :ok | {:error, EncodeError.t() | String.t() | any()}
   def write(module, values, write_func, opts \\ [])
       when is_atom(module) and is_function(write_func) do
     names = get_keys(values)
@@ -637,7 +640,7 @@ defmodule ModBoss do
     initial_stats = %{callback_invocations: 0, retries: 0}
 
     {write_result, stats} =
-      with {:ok, encoded} <- encode_chunked_mappings(chunks, opts.context) do
+      with {:ok, encoded} <- encode_chunked_mappings(module, chunks, opts.context) do
         write_chunks(encoded, module, write_func, initial_stats, opts)
       else
         {:error, error} -> {{:error, error}, initial_stats}
@@ -834,9 +837,9 @@ defmodule ModBoss do
     end
   end
 
-  defp encode_chunked_mappings(chunked_mappings, context) do
+  defp encode_chunked_mappings(schema, chunked_mappings, context) do
     Enum.reduce_while(chunked_mappings, {:ok, []}, fn chunk, {:ok, acc} ->
-      case encode_mappings(chunk, context) do
+      case encode_mappings(schema, chunk, context) do
         {:ok, chunk} -> {:cont, {:ok, [chunk | acc]}}
         {:error, message} -> {:halt, {:error, message}}
       end
@@ -847,22 +850,15 @@ defmodule ModBoss do
     end
   end
 
-  defp encode_mappings(mappings, context) do
+  defp encode_mappings(schema, mappings, context) do
     Enum.reduce_while(mappings, {:ok, []}, fn mapping, {:ok, acc} ->
-      case encode_value(mapping, context) do
+      case encode_value(schema, mapping, context) do
         {:ok, encoded_value} ->
           updated_mapping = %{mapping | encoded_value: encoded_value}
           {:cont, {:ok, [updated_mapping | acc]}}
 
-        {:error, reason} ->
-          message = "Failed to encode #{inspect(mapping.name)}. #{format_reason(reason)}"
-          {:halt, {:error, message}}
-
-        other ->
-          "Encoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, term()}"
-          |> Logger.warning()
-
-          {:halt, {:error, "Failed to encode #{inspect(mapping.name)}. #{inspect(other)}"}}
+        {:error, %EncodeError{}} = error ->
+          {:halt, error}
       end
     end)
     |> case do
@@ -871,57 +867,79 @@ defmodule ModBoss do
     end
   end
 
-  defp encode_value(%Mapping{} = mapping, context) do
-    with {module, function, args} <- get_encode_mfa(mapping, context),
-         {:ok, encoded} <- apply(module, function, args),
+  defp encode_value(schema, %Mapping{} = mapping, context) do
+    with {module, function, args} <- get_mfa(:encode, mapping, context),
+         {:ok, encoded} <- do_apply(module, function, args),
          :ok <- verify_value_count(mapping, encoded) do
       {:ok, encoded}
+    else
+      {:error, reason} -> {:error, encode_error(schema, mapping, reason)}
+      {:invalid_return, msg} -> raise encode_error(schema, mapping, msg)
+      {:undefined_function, msg} -> raise encode_error(schema, mapping, msg)
+      {:duplicate_function, msg} -> raise encode_error(schema, mapping, msg)
+      {:value_count_mismatch, msg} -> raise encode_error(schema, mapping, msg)
     end
   end
 
-  defp get_encode_mfa(%Mapping{as: {module, as}} = mapping, context) do
-    function = String.to_atom("encode_#{as}")
+  defp get_mfa(direction, %Mapping{as: {module, as}} = mapping, context) do
+    {function, value} =
+      case direction do
+        :encode -> {String.to_atom("encode_#{as}"), mapping.value}
+        :decode -> {String.to_atom("decode_#{as}"), mapping.encoded_value}
+      end
 
     has_arity_1 = exists?(module, function, 1)
     has_arity_2 = exists?(module, function, 2)
 
     cond do
       has_arity_1 and has_arity_2 ->
-        {:error, "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
+        {:duplicate_function,
+         "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
 
       has_arity_2 ->
         metadata = ModBoss.Encoding.Metadata.from_mapping(mapping, context)
-        {module, function, [mapping.value, metadata]}
+        {module, function, [value, metadata]}
 
       has_arity_1 ->
-        {module, function, [mapping.value]}
+        {module, function, [value]}
 
       true ->
-        {:error,
-         "Expected #{inspect(module)}.#{function}/1 or #{function}/2 to be defined for ModBoss mapping #{inspect(mapping.name)}."}
+        {:undefined_function,
+         "Expected #{inspect(module)} to define #{function}/1 or #{function}/2."}
     end
   end
 
-  @spec maybe_decode([Mapping.t()], map()) :: {:ok, [Mapping.t()]} | {:error, String.t()}
-  defp maybe_decode(mappings, %{decode: false}), do: {:ok, mappings}
+  defp do_apply(module, function, args) do
+    case apply(module, function, args) do
+      {:ok, value} -> {:ok, value}
+      {:error, reason} -> {:error, reason}
+      other -> {:invalid_return, "Expected {:ok, term} or {:error, term}, got #{inspect(other)}."}
+    end
+  end
 
-  defp maybe_decode(mappings, %{decode: true} = opts) do
+  defp encode_error(schema, %Mapping{} = mapping, reason) do
+    %EncodeError{
+      schema: schema,
+      name: mapping.name,
+      value: mapping.value,
+      reason: reason
+    }
+  end
+
+  @spec maybe_decode(module(), [Mapping.t()], map()) ::
+          {:ok, [Mapping.t()]} | {:error, DecodeError.t() | String.t()}
+  defp maybe_decode(_schema, mappings, %{decode: false}), do: {:ok, mappings}
+
+  defp maybe_decode(schema, mappings, %{decode: true} = opts) do
     Enum.reduce_while(mappings, {:ok, []}, fn
       %{requested: true, supported: true} = mapping, {:ok, acc} ->
-        case decode_value(mapping, opts.context) do
+        case decode_value(schema, mapping, opts.context) do
           {:ok, decoded_value} ->
             updated_mapping = %{mapping | value: decoded_value}
             {:cont, {:ok, [updated_mapping | acc]}}
 
-          {:error, reason} ->
-            message = "Failed to decode #{inspect(mapping.name)}. #{format_reason(reason)}"
-            {:halt, {:error, message}}
-
-          other ->
-            "Decoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, term()}"
-            |> Logger.warning()
-
-            {:halt, {:error, "Failed to decode #{inspect(mapping.name)}. #{inspect(other)}"}}
+          {:error, %DecodeError{}} = error ->
+            {:halt, error}
         end
 
       mapping, {:ok, acc} ->
@@ -929,37 +947,25 @@ defmodule ModBoss do
     end)
   end
 
-  # Encode/decode functions may return any error reason
-  defp format_reason(reason) when is_binary(reason), do: reason
-  defp format_reason(reason), do: inspect(reason)
-
-  defp decode_value(%Mapping{} = mapping, context) do
-    with {module, function, args} <- get_decode_mfa(mapping, context) do
-      apply(module, function, args)
+  defp decode_value(schema, %Mapping{} = mapping, context) do
+    with {module, function, args} <- get_mfa(:decode, mapping, context),
+         {:ok, decoded} <- do_apply(module, function, args) do
+      {:ok, decoded}
+    else
+      {:error, reason} -> {:error, decode_error(schema, mapping, reason)}
+      {:invalid_return, msg} -> raise decode_error(schema, mapping, msg)
+      {:undefined_function, msg} -> raise decode_error(schema, mapping, msg)
+      {:duplicate_function, msg} -> raise decode_error(schema, mapping, msg)
     end
   end
 
-  defp get_decode_mfa(%Mapping{as: {module, as}} = mapping, context) do
-    function = String.to_atom("decode_#{as}")
-
-    has_arity_1 = exists?(module, function, 1)
-    has_arity_2 = exists?(module, function, 2)
-
-    cond do
-      has_arity_1 and has_arity_2 ->
-        {:error, "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
-
-      has_arity_2 ->
-        metadata = ModBoss.Encoding.Metadata.from_mapping(mapping, context)
-        {module, function, [mapping.encoded_value, metadata]}
-
-      has_arity_1 ->
-        {module, function, [mapping.encoded_value]}
-
-      true ->
-        {:error,
-         "Expected #{inspect(module)}.#{function}/1 or #{function}/2 to be defined for ModBoss mapping #{inspect(mapping.name)}."}
-    end
+  defp decode_error(schema, %Mapping{} = mapping, reason) do
+    %DecodeError{
+      schema: schema,
+      name: mapping.name,
+      value: mapping.encoded_value,
+      reason: reason
+    }
   end
 
   defp verify_value_count(mapping, encoded) do
@@ -970,8 +976,8 @@ defmodule ModBoss do
         :ok
 
       _ ->
-        {:error,
-         "Encoded value #{inspect(encoded)} for #{inspect(mapping.name)} does not match the number of mapped addresses."}
+        {:value_count_mismatch,
+         "Encoded value #{inspect(encoded)} does not match the number of mapped addresses."}
     end
   end
 
@@ -984,7 +990,7 @@ defmodule ModBoss do
   defp ensure_module_loaded!(module) do
     case Code.ensure_loaded(module) do
       {:module, ^module} -> module
-      {:error, reason} -> raise("Unable to load #{inspect(module)}: #{inspect(reason)}")
+      {:error, reason} -> raise("Unable to load #{inspect(module)}: #{inspect(reason)}.")
     end
   end
 end
