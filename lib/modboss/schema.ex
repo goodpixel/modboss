@@ -163,6 +163,8 @@ defmodule ModBoss.Schema do
 
   alias ModBoss.Schema.Mapping
 
+  @object_types [:coil, :discrete_input, :input_register, :holding_register]
+
   defmacro __using__(opts) do
     opts = Keyword.validate!(opts, max_batch_reads: [], max_batch_writes: [])
     max_reads = Keyword.fetch!(opts, :max_batch_reads)
@@ -282,10 +284,19 @@ defmodule ModBoss.Schema do
     Stream.unfold(prior_mapping, fn prior ->
       next_address = prior.starting_address + prior.address_count
 
-      if mapping = module.__modboss_mapping__(object_type, next_address) do
+      if mapping = mapping_at(module, object_type, next_address) do
         {mapping, mapping}
       end
     end)
+  end
+
+  @doc false
+  def mapping_at(module, type, address) when type in @object_types and is_integer(address) do
+    names_by_address = Map.get(module.__modboss_mapping_names__(), type, %{})
+
+    if name = Map.get(names_by_address, address) do
+      Map.fetch!(module.__modboss_schema__(), name)
+    end
   end
 
   defp define_mapping(caller, type, addresses, name, opts) do
@@ -513,23 +524,8 @@ defmodule ModBoss.Schema do
     quote do
       def __max_batch__(:read), do: unquote(Macro.escape(max_reads))
       def __max_batch__(:write), do: unquote(Macro.escape(max_writes))
-
       def __modboss_schema__, do: unquote(mappings_with_normalized_conditions)
-
       def __modboss_mapping_names__, do: unquote(addresses_to_names)
-
-      @object_types [:holding_register, :input_register, :coil, :discrete_input]
-
-      def __modboss_mapping_names__(type) when type in @object_types do
-        Map.get(__modboss_mapping_names__(), type, %{})
-      end
-
-      @doc false
-      def __modboss_mapping__(type, address) when type in @object_types and is_integer(address) do
-        if name = __modboss_mapping_names__(type)[address] do
-          Map.fetch!(__modboss_schema__(), name)
-        end
-      end
     end
   end
 
