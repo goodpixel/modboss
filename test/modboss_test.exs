@@ -803,7 +803,7 @@ defmodule ModBossTest do
 
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, ~r/exceeds the max read batch size of 2/, fn ->
+      assert_raise ArgumentError, ~r/exceeds the max read batch size of 2/, fn ->
         ModBoss.read(schema, :foo, read_func(device), max_batch: 2)
       end
     end
@@ -847,14 +847,14 @@ defmodule ModBossTest do
       ]
 
       for max_batch <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_batch/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_batch/, fn ->
           ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batch: max_batch)
         end
       end
     end
 
     test "lists the valid types when `:max_batch` has an unrecognized type" do
-      assert_raise RuntimeError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
+      assert_raise ArgumentError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batch: [holding_registers: 1])
       end
     end
@@ -868,6 +868,12 @@ defmodule ModBossTest do
     test "raises on unrecognized opts" do
       assert_raise ArgumentError, ~r/unknown keys \[:max_batches\]/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batches: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.read(FakeSchema, :foo, unreachable_callback(), context: [a: 1])
       end
     end
 
@@ -1676,7 +1682,7 @@ defmodule ModBossTest do
 
       # max_gap as a map
       for {key, value} <- invalid_gaps do
-        assert_raise RuntimeError, ~r"Invalid max_gap size", fn ->
+        assert_raise ArgumentError, ~r"Invalid max_gap size", fn ->
           ModBoss.read(schema, [:first_group, :second_group], read_func(device),
             max_gap: %{key => value}
           )
@@ -1685,7 +1691,7 @@ defmodule ModBossTest do
 
       # max_gap as a keyword list
       for {key, value} <- invalid_gaps do
-        assert_raise RuntimeError, ~r"Invalid max_gap size", fn ->
+        assert_raise ArgumentError, ~r"Invalid max_gap size", fn ->
           ModBoss.read(schema, [:first_group, :second_group], read_func(device),
             max_gap: [{key, value}]
           )
@@ -1705,14 +1711,14 @@ defmodule ModBossTest do
       ]
 
       for max_gap <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_gap/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_gap/, fn ->
           ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: max_gap)
         end
       end
     end
 
     test "lists the valid types when `:max_gap` has an unrecognized type" do
-      assert_raise RuntimeError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
+      assert_raise ArgumentError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: [holding_registers: 1])
       end
     end
@@ -2238,15 +2244,15 @@ defmodule ModBossTest do
     test "max_attempts raises on invalid values" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: 0)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: -1)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: "foo")
       end
     end
@@ -2972,7 +2978,7 @@ defmodule ModBossTest do
 
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, ~r/exceeds the max write batch size of 2/, fn ->
+      assert_raise ArgumentError, ~r/exceeds the max write batch size of 2/, fn ->
         ModBoss.write(schema, [foo: [1, 2, 3]], write_func(device), max_batch: 2)
       end
     end
@@ -3010,7 +3016,7 @@ defmodule ModBossTest do
       ]
 
       for max_batch <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_batch/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_batch/, fn ->
           ModBoss.write(FakeSchema, [baz: 99], unreachable_callback(), max_batch: max_batch)
         end
       end
@@ -3028,6 +3034,12 @@ defmodule ModBossTest do
     test "raises on unrecognized opts" do
       assert_raise ArgumentError, ~r/unknown keys \[:max_gap\]/, fn ->
         ModBoss.write(FakeSchema, [baz: 99], unreachable_callback(), max_gap: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.write(FakeSchema, [baz: 99], unreachable_callback(), context: [a: 1])
       end
     end
 
@@ -3066,11 +3078,11 @@ defmodule ModBossTest do
     test "max_attempts raises on invalid values" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.write(FakeSchema, [baz: 99], write_func(device), max_attempts: 0)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.write(FakeSchema, [baz: 99], write_func(device), max_attempts: -1)
       end
     end
@@ -3239,6 +3251,24 @@ defmodule ModBossTest do
 
       assert {:ok, %{{:holding_register, 1} => 10, {:holding_register, 2} => 20}} ==
                ModBoss.encode(schema, %{foo: 10, bar: 20}, context: %{supported: true})
+    end
+
+    test "raises on duplicate opts" do
+      assert_raise ArgumentError, ~r/duplicate keys \[:context\]/, fn ->
+        ModBoss.encode(FakeSchema, [], context: %{}, context: %{})
+      end
+    end
+
+    test "raises on unrecognized opts" do
+      assert_raise ArgumentError, ~r/unknown keys \[:max_batch\]/, fn ->
+        ModBoss.encode(FakeSchema, [], max_batch: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.encode(FakeSchema, [], context: [a: 1])
+      end
     end
   end
 

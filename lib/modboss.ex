@@ -460,13 +460,8 @@ defmodule ModBoss do
   @default_encode_opts %{context: %{}}
 
   defp evaluate_encode_opts(opts) do
-    {opts, remaining_opts} = Keyword.split(opts, [:context])
-
-    if remaining_opts != [] do
-      raise "Unrecognized opts: #{inspect(remaining_opts)}"
-    end
-
     opts
+    |> Keyword.validate!([:context])
     |> Enum.into(@default_encode_opts)
     |> validate!(:context)
   end
@@ -731,14 +726,17 @@ defmodule ModBoss do
 
   defp validate!(%{max_attempts: a} = opts, :max_attempts) when is_integer(a) and a >= 1, do: opts
   defp validate!(%{context: c} = opts, :context) when is_map(c), do: opts
-  defp validate!(opts, opt), do: raise("Invalid option #{inspect([{opt, opts[opt]}])}.")
+
+  defp validate!(opts, opt),
+    do: raise(ArgumentError, "Invalid option #{inspect([{opt, opts[opt]}])}.")
 
   @spec chunk_mappings(mode(), module(), [Mapping.t()], map()) :: [[Mapping.t()]]
   defp chunk_mappings(mode, module, mappings, opts) do
     for %Mapping{supported: true} = mapping <- mappings,
         max_chunk = Map.fetch!(opts.max_batch, mapping.type),
         mapping.address_count > max_chunk do
-      raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
+      raise ArgumentError,
+            "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
     end
 
     initial_acc = {_mappings = [], _address_count = 0}
@@ -799,20 +797,25 @@ defmodule ModBoss do
 
   defp normalize_max_gap(sizes) when is_list(sizes) do
     if not Keyword.keyword?(sizes) do
-      raise "Invalid max_gap value: #{inspect(sizes)}"
+      raise ArgumentError, "Invalid max_gap value: #{inspect(sizes)}"
     end
 
     with {:error, invalid} <- Keyword.validate(sizes, @object_types) do
-      raise "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
+      raise ArgumentError,
+            "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
     end
 
     Enum.into(sizes, new_max_gaps(@default_max_gap), fn
-      {type, size} when is_integer(size) and size >= 0 -> {type, size}
-      {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
+      {type, size} when is_integer(size) and size >= 0 ->
+        {type, size}
+
+      {type, value} ->
+        raise ArgumentError, "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
     end)
   end
 
-  defp normalize_max_gap(value), do: raise("Invalid max_gap value: #{inspect(value)}")
+  defp normalize_max_gap(value),
+    do: raise(ArgumentError, "Invalid max_gap value: #{inspect(value)}")
 
   defp new_max_gaps(size) do
     %{
@@ -833,7 +836,7 @@ defmodule ModBoss do
   defp normalize_max_batch(module, mode, sizes) do
     case Schema.validate_max_batch(sizes, mode) do
       {:ok, sizes} -> Map.merge(module.__max_batch__(mode), sizes)
-      {:error, reason} -> raise "Invalid max_batch for #{mode}: #{reason}."
+      {:error, reason} -> raise ArgumentError, "Invalid max_batch for #{mode}: #{reason}."
     end
   end
 
