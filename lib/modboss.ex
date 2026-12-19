@@ -11,11 +11,14 @@ defmodule ModBoss do
   `ModBoss.Telemetry` for all event names, measurements, and metadata.
   """
 
-  require Logger
   require ModBoss.Mapping
 
+  alias ModBoss.DecodeError
+  alias ModBoss.EncodeError
   alias ModBoss.Mapping
+  alias ModBoss.ReadError
   alias ModBoss.Schema
+  alias ModBoss.WriteError
 
   @typep mode :: :read | :write
   @typep access :: :readable | :writable | :any
@@ -44,7 +47,7 @@ defmodule ModBoss do
   For each batch, `read_func` will be called with the type of modbus object (`:holding_register`,
   `:input_register`, `:coil`, or `:discrete_input`), the starting address for the batch
   to be read, and the count of addresses to read from. It must return either `{:ok, result}`
-  or `{:error, message}`.
+  or `{:error, reason}`, where `reason` can be any term (see "Errors" below).
 
   If a single name is requested, the result will be an :ok tuple including the single result
   for that named mapping. If a list of names is requested, the result will be an :ok tuple
@@ -114,6 +117,22 @@ defmodule ModBoss do
   > To see exactly which gaps were bridged for a given read, check the
   > `gap_ranges` telemetry metadata—see `ModBoss.Telemetry` for details.
 
+  ## Errors
+
+  Returns an error tuple when:
+
+    * a decode function returns `{:error, reason}`. In this case, `reason` is
+      wrapped in a `ModBoss.DecodeError`.
+    * `read_func` returns `{:error, reason}` on its final attempt. In this case,
+      `reason` is wrapped in a `ModBoss.ReadError`, along with details about the
+      batch that failed.
+
+  Problems with the call itself or with the schema raise instead:
+
+    * `ArgumentError` for invalid opts or for unknown, duplicate, or unreadable mapping names.
+    * `ModBoss.DecodeError` for a decode function that isn't defined or that returns an
+      invalid response.
+
   ## Examples
 
       read_func = fn object_type, starting_address, count ->
@@ -150,13 +169,12 @@ defmodule ModBoss do
       {:ok, %{foo: [75], bar: [16706, 17152]}}
   """
   @spec read(module(), atom() | [atom()], read_func(), keyword()) ::
-          {:ok, any()} | {:error, any()}
+          {:ok, any()} | {:error, ReadError.t() | DecodeError.t()}
   def read(module, name_or_names, read_func, opts \\ []) do
     {names, opts} = evaluate_read_opts(module, name_or_names, opts)
 
-    with {:ok, mappings} <- get_mappings(:readable, module, names) do
-      do_reads(module, names, mappings, read_func, opts)
-    end
+    mappings = get_mappings!(:readable, module, names)
+    do_reads(module, names, mappings, read_func, opts)
   end
 
   @default_read_opts %{
@@ -238,8 +256,8 @@ defmodule ModBoss do
     result =
       with {:ok, values} <- read_result,
            {:ok, mappings_with_encoded_vals} <- hydrate_values(mappings, values),
-           {:ok, mappings_with_decoded_vals} <- maybe_decode(mappings_with_encoded_vals, opts) do
-        collect_results(mappings_with_decoded_vals, opts)
+           {:ok, with_decoded_vals} <- maybe_decode(module, mappings_with_encoded_vals, opts) do
+        collect_results(with_decoded_vals, opts)
       else
         {:error, _error} = error -> error
       end
@@ -303,8 +321,20 @@ defmodule ModBoss do
       }
 
       case result do
-        {:ok, batch_values} -> {:cont, {{:ok, Map.merge(values, batch_values)}, updated_stats}}
-        {:error, error} -> {:halt, {{:error, error}, updated_stats}}
+        {:ok, batch_values} ->
+          {:cont, {{:ok, Map.merge(values, batch_values)}, updated_stats}}
+
+        {:error, reason} ->
+          error = %ReadError{
+            schema: module,
+            object_type: first_mapping.type,
+            starting_address: starting_address,
+            address_count: address_count,
+            attempts: callback_attempts,
+            reason: reason
+          }
+
+          {:halt, {{:error, error}, updated_stats}}
       end
     end)
   end
@@ -438,19 +468,28 @@ defmodule ModBoss do
       determining runtime support of particular mappings. Defaults to `%{}`. Mappings
       determined to be unsupported are skipped—neither encoded nor included in the result.
 
+  ## Errors
+
+  Returns `{:error, %ModBoss.EncodeError{}}` when an encode function returns
+  `{:error, reason}`. However, when given invalid arguments or when encoding returns an invalid
+  response, an error will be raised in the same manner as for `write/4`.
+
   ## Example
 
       iex> ModBoss.encode(MyDevice.Schema, foo: "Yay")
       {:ok, %{{:holding_register, 15} => 22881, {:holding_register, 16} => 30976}}
   """
-  @spec encode(module(), values(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  @spec encode(module(), values(), keyword()) ::
+          {:ok, map()} | {:error, EncodeError.t()}
   def encode(module, values, opts \\ []) when is_atom(module) do
     opts = evaluate_encode_opts(opts)
 
-    with {:ok, mappings} <- get_mappings(:any, module, get_keys(values)),
-         mappings <- put_values(mappings, values),
-         mappings <- Enum.filter(mappings, &Mapping.supported?(&1, opts.context)),
-         {:ok, mappings} <- encode_mappings(mappings, opts.context) do
+    mappings =
+      get_mappings!(:any, module, get_keys(values))
+      |> put_values(values)
+      |> Enum.filter(&Mapping.supported?(&1, opts.context))
+
+    with {:ok, mappings} <- encode_mappings(module, mappings, opts.context) do
       {:ok, flatten_encoded_values(mappings)}
     end
   end
@@ -458,13 +497,8 @@ defmodule ModBoss do
   @default_encode_opts %{context: %{}}
 
   defp evaluate_encode_opts(opts) do
-    {opts, remaining_opts} = Keyword.split(opts, [:context])
-
-    if remaining_opts != [] do
-      raise "Unrecognized opts: #{inspect(remaining_opts)}"
-    end
-
     opts
+    |> Keyword.validate!([:context])
     |> Enum.into(@default_encode_opts)
     |> validate!(:context)
   end
@@ -490,7 +524,8 @@ defmodule ModBoss do
 
   For each batch, `write_func` will be called with the type of object (`:holding_register` or
   `:coil`), the starting address for the batch to be written, and a list of values to write.
-  It must return either `:ok` or `{:error, message}`.
+  It must return either `:ok` or `{:error, reason}`, where `reason` can be any term (see
+  "Errors" below).
 
   > #### Batch values {: .info}
   >
@@ -523,6 +558,22 @@ defmodule ModBoss do
       like firmware version or hardware revision, and for identifying which
       device or connection a request belongs to in telemetry handlers.
 
+  ## Errors
+
+  Returns an error tuple when:
+
+    * an encode function returns `{:error, reason}`. In this case, `reason` is
+      wrapped in a `ModBoss.EncodeError`.
+    * `write_func` returns `{:error, reason}` on its final attempt. In this case,
+      `reason` is wrapped in a `ModBoss.WriteError`, along with details about the
+      batch that failed. *Batches before the failed one may already have been written.*
+
+  Problems with the call itself or with the schema raise instead:
+
+    * `ArgumentError` for invalid opts or for unknown, duplicate, or unwritable mapping names.
+    * `ModBoss.EncodeError` for an encode function that isn't defined or returns an invalid
+      response.
+
   ## Example
 
       write_func = fn object_type, starting_address, value_or_values ->
@@ -533,16 +584,15 @@ defmodule ModBoss do
       iex> ModBoss.write(MyDevice.Schema, [foo: 75, bar: "ABC"], write_func)
       :ok
   """
-  @spec write(module(), values(), write_func(), keyword()) :: :ok | {:error, any()}
+  @spec write(module(), values(), write_func(), keyword()) ::
+          :ok | {:error, WriteError.t() | EncodeError.t()}
   def write(module, values, write_func, opts \\ [])
       when is_atom(module) and is_function(write_func) do
     names = get_keys(values)
     opts = evaluate_write_opts(module, opts)
 
-    with {:ok, mappings} <- get_mappings(:writable, module, names),
-         mappings <- put_values(mappings, values) do
-      do_writes(module, names, mappings, write_func, opts)
-    end
+    mappings = get_mappings!(:writable, module, names) |> put_values(values)
+    do_writes(module, names, mappings, write_func, opts)
   end
 
   defp get_keys(params) when is_map(params), do: Map.keys(params)
@@ -566,8 +616,8 @@ defmodule ModBoss do
     end
   end
 
-  @spec get_mappings(access(), module(), list()) :: {:ok, [Mapping.t()]} | {:error, String.t()}
-  defp get_mappings(access, module, mapping_names) when is_list(mapping_names) do
+  @spec get_mappings!(access(), module(), list()) :: [Mapping.t()]
+  defp get_mappings!(access, module, mapping_names) when is_list(mapping_names) do
     schema = module.__modboss_schema__()
 
     {mappings, unknown_names} =
@@ -580,23 +630,22 @@ defmodule ModBoss do
     cond do
       Enum.any?(unknown_names) ->
         names = unknown_names |> Enum.map_join(", ", &inspect/1)
-        {:error, "Unknown mapping(s) #{names} for #{inspect(module)}."}
+        raise ArgumentError, "Unknown mapping(s) #{names} for #{inspect(module)}."
 
       Enum.any?(duplicate_names) ->
         names = duplicate_names |> Enum.map_join(", ", &inspect/1)
-        {:error, "Duplicate mapping(s) #{names} for #{inspect(module)}."}
+        raise ArgumentError, "Duplicate mapping(s) #{names} for #{inspect(module)}."
 
       access == :readable and Enum.any?(unreadable(mappings)) ->
         names = unreadable(mappings) |> Enum.map_join(", ", fn %{name: name} -> inspect(name) end)
-        {:error, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not readable."}
+        raise ArgumentError, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not readable."
 
       access == :writable and Enum.any?(unwritable(mappings)) ->
         names = unwritable(mappings) |> Enum.map_join(", ", fn %{name: name} -> inspect(name) end)
-        {:error, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not writable."}
+        raise ArgumentError, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not writable."
 
       true ->
-        requested_mappings = Enum.map(mappings, &%{&1 | requested: true})
-        {:ok, requested_mappings}
+        Enum.map(mappings, &%{&1 | requested: true})
     end
   end
 
@@ -637,7 +686,7 @@ defmodule ModBoss do
     initial_stats = %{callback_invocations: 0, retries: 0}
 
     {write_result, stats} =
-      with {:ok, encoded} <- encode_chunked_mappings(chunks, opts.context) do
+      with {:ok, encoded} <- encode_chunked_mappings(module, chunks, opts.context) do
         write_chunks(encoded, module, write_func, initial_stats, opts)
       else
         {:error, error} -> {{:error, error}, initial_stats}
@@ -676,8 +725,20 @@ defmodule ModBoss do
       }
 
       case result do
-        :ok -> {:cont, {:ok, updated_stats}}
-        {:error, error} -> {:halt, {{:error, error}, updated_stats}}
+        :ok ->
+          {:cont, {:ok, updated_stats}}
+
+        {:error, reason} ->
+          error = %WriteError{
+            schema: module,
+            object_type: first.type,
+            starting_address: first.starting_address,
+            address_count: address_count,
+            attempts: attempts,
+            reason: reason
+          }
+
+          {:halt, {{:error, error}, updated_stats}}
       end
     end)
   end
@@ -728,10 +789,19 @@ defmodule ModBoss do
 
   defp validate!(%{max_attempts: a} = opts, :max_attempts) when is_integer(a) and a >= 1, do: opts
   defp validate!(%{context: c} = opts, :context) when is_map(c), do: opts
-  defp validate!(opts, opt), do: raise("Invalid option #{inspect([{opt, opts[opt]}])}.")
+
+  defp validate!(opts, opt),
+    do: raise(ArgumentError, "Invalid option #{inspect([{opt, opts[opt]}])}.")
 
   @spec chunk_mappings(mode(), module(), [Mapping.t()], map()) :: [[Mapping.t()]]
   defp chunk_mappings(mode, module, mappings, opts) do
+    for %Mapping{supported: true} = mapping <- mappings,
+        max_chunk = Map.fetch!(opts.max_batch, mapping.type),
+        mapping.address_count > max_chunk do
+      raise ArgumentError,
+            "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
+    end
+
     initial_acc = {_mappings = [], _address_count = 0}
 
     after_fun = fn
@@ -739,22 +809,16 @@ defmodule ModBoss do
       {mappings, _address_count} -> {:cont, Enum.reverse(mappings), :ignored}
     end
 
-    for %Mapping{supported: true} = mapping <- mappings,
-        max_chunk = Map.fetch!(opts.max_batch, mapping.type),
-        mapping.address_count > max_chunk do
-      raise "Modbus mapping #{inspect(mapping.name)} exceeds the max #{mode} batch size of #{max_chunk} objects."
-    end
-
     mappings
     |> Enum.group_by(& &1.type)
     |> Enum.flat_map(fn {type, mappings_for_type} ->
       mappings_for_type
       |> Enum.sort_by(& &1.starting_address)
-      |> Enum.chunk_while(initial_acc, chunk_fun(module, mode, type, opts), after_fun)
+      |> Enum.chunk_while(initial_acc, chunk_fun(mode, module, type, opts), after_fun)
     end)
   end
 
-  defp chunk_fun(module, mode, type, opts) do
+  defp chunk_fun(mode, module, type, opts) do
     max_chunk = Map.fetch!(opts.max_batch, type)
     max_gap = if mode == :read, do: Map.fetch!(opts.max_gap, type), else: 0
 
@@ -796,20 +860,25 @@ defmodule ModBoss do
 
   defp normalize_max_gap(sizes) when is_list(sizes) do
     if not Keyword.keyword?(sizes) do
-      raise "Invalid max_gap value: #{inspect(sizes)}"
+      raise ArgumentError, "Invalid max_gap value: #{inspect(sizes)}"
     end
 
     with {:error, invalid} <- Keyword.validate(sizes, @object_types) do
-      raise "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
+      raise ArgumentError,
+            "Invalid max_gap types #{inspect(invalid)}. Expected each of #{inspect(@object_types)} at most once."
     end
 
     Enum.into(sizes, new_max_gaps(@default_max_gap), fn
-      {type, size} when is_integer(size) and size >= 0 -> {type, size}
-      {type, value} -> raise "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
+      {type, size} when is_integer(size) and size >= 0 ->
+        {type, size}
+
+      {type, value} ->
+        raise ArgumentError, "Invalid max_gap size #{inspect(value)} for #{inspect(type)}"
     end)
   end
 
-  defp normalize_max_gap(value), do: raise("Invalid max_gap value: #{inspect(value)}")
+  defp normalize_max_gap(value),
+    do: raise(ArgumentError, "Invalid max_gap value: #{inspect(value)}")
 
   defp new_max_gaps(size) do
     %{
@@ -830,15 +899,15 @@ defmodule ModBoss do
   defp normalize_max_batch(module, mode, sizes) do
     case Schema.validate_max_batch(sizes, mode) do
       {:ok, sizes} -> Map.merge(module.__max_batch__(mode), sizes)
-      {:error, reason} -> raise "Invalid max_batch for #{mode}: #{reason}."
+      {:error, reason} -> raise ArgumentError, "Invalid max_batch for #{mode}: #{reason}."
     end
   end
 
-  defp encode_chunked_mappings(chunked_mappings, context) do
+  defp encode_chunked_mappings(schema, chunked_mappings, context) do
     Enum.reduce_while(chunked_mappings, {:ok, []}, fn chunk, {:ok, acc} ->
-      case encode_mappings(chunk, context) do
+      case encode_mappings(schema, chunk, context) do
         {:ok, chunk} -> {:cont, {:ok, [chunk | acc]}}
-        {:error, message} -> {:halt, {:error, message}}
+        {:error, error} -> {:halt, {:error, error}}
       end
     end)
     |> case do
@@ -847,22 +916,15 @@ defmodule ModBoss do
     end
   end
 
-  defp encode_mappings(mappings, context) do
+  defp encode_mappings(schema, mappings, context) do
     Enum.reduce_while(mappings, {:ok, []}, fn mapping, {:ok, acc} ->
-      case encode_value(mapping, context) do
+      case encode_value(schema, mapping, context) do
         {:ok, encoded_value} ->
           updated_mapping = %{mapping | encoded_value: encoded_value}
           {:cont, {:ok, [updated_mapping | acc]}}
 
-        {:error, error} when is_binary(error) ->
-          message = "Failed to encode #{inspect(mapping.name)}. #{error}"
-          {:halt, {:error, message}}
-
-        other ->
-          "Encoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, string()}"
-          |> Logger.warning()
-
-          {:halt, {:error, "Failed to encode #{inspect(mapping.name)}. #{inspect(other)}"}}
+        {:error, %EncodeError{}} = error ->
+          {:halt, error}
       end
     end)
     |> case do
@@ -871,57 +933,79 @@ defmodule ModBoss do
     end
   end
 
-  defp encode_value(%Mapping{} = mapping, context) do
-    with {module, function, args} <- get_encode_mfa(mapping, context),
-         {:ok, encoded} <- apply(module, function, args),
+  defp encode_value(schema, %Mapping{} = mapping, context) do
+    with {module, function, args} <- get_mfa(:encode, mapping, context),
+         {:ok, encoded} <- do_apply(module, function, args),
          :ok <- verify_value_count(mapping, encoded) do
       {:ok, encoded}
+    else
+      {:error, reason} -> {:error, encode_error(schema, mapping, reason)}
+      {:invalid_return, msg} -> raise encode_error(schema, mapping, msg)
+      {:undefined_function, msg} -> raise encode_error(schema, mapping, msg)
+      {:duplicate_function, msg} -> raise encode_error(schema, mapping, msg)
+      {:value_count_mismatch, msg} -> raise encode_error(schema, mapping, msg)
     end
   end
 
-  defp get_encode_mfa(%Mapping{as: {module, as}} = mapping, context) do
-    function = String.to_atom("encode_#{as}")
+  defp get_mfa(direction, %Mapping{as: {module, as}} = mapping, context) do
+    {function, value} =
+      case direction do
+        :encode -> {String.to_atom("encode_#{as}"), mapping.value}
+        :decode -> {String.to_atom("decode_#{as}"), mapping.encoded_value}
+      end
 
     has_arity_1 = exists?(module, function, 1)
     has_arity_2 = exists?(module, function, 2)
 
     cond do
       has_arity_1 and has_arity_2 ->
-        {:error, "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
+        {:duplicate_function,
+         "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
 
       has_arity_2 ->
         metadata = ModBoss.Encoding.Metadata.from_mapping(mapping, context)
-        {module, function, [mapping.value, metadata]}
+        {module, function, [value, metadata]}
 
       has_arity_1 ->
-        {module, function, [mapping.value]}
+        {module, function, [value]}
 
       true ->
-        {:error,
-         "Expected #{inspect(module)}.#{function}/1 or #{function}/2 to be defined for ModBoss mapping #{inspect(mapping.name)}."}
+        {:undefined_function,
+         "Expected #{inspect(module)} to define #{function}/1 or #{function}/2."}
     end
   end
 
-  @spec maybe_decode([Mapping.t()], map()) :: {:ok, [Mapping.t()]} | {:error, String.t()}
-  defp maybe_decode(mappings, %{decode: false}), do: {:ok, mappings}
+  defp do_apply(module, function, args) do
+    case apply(module, function, args) do
+      {:ok, value} -> {:ok, value}
+      {:error, reason} -> {:error, reason}
+      other -> {:invalid_return, "Expected {:ok, term} or {:error, term}, got #{inspect(other)}."}
+    end
+  end
 
-  defp maybe_decode(mappings, %{decode: true} = opts) do
+  defp encode_error(schema, %Mapping{} = mapping, reason) do
+    %EncodeError{
+      schema: schema,
+      name: mapping.name,
+      value: mapping.value,
+      reason: reason
+    }
+  end
+
+  @spec maybe_decode(module(), [Mapping.t()], map()) ::
+          {:ok, [Mapping.t()]} | {:error, DecodeError.t()}
+  defp maybe_decode(_schema, mappings, %{decode: false}), do: {:ok, mappings}
+
+  defp maybe_decode(schema, mappings, %{decode: true} = opts) do
     Enum.reduce_while(mappings, {:ok, []}, fn
       %{requested: true, supported: true} = mapping, {:ok, acc} ->
-        case decode_value(mapping, opts.context) do
+        case decode_value(schema, mapping, opts.context) do
           {:ok, decoded_value} ->
             updated_mapping = %{mapping | value: decoded_value}
             {:cont, {:ok, [updated_mapping | acc]}}
 
-          {:error, error} when is_binary(error) ->
-            message = "Failed to decode #{inspect(mapping.name)}. #{error}"
-            {:halt, {:error, message}}
-
-          other ->
-            "Decoding #{inspect(mapping.name)} should return {:ok, term()} or {:error, string()}"
-            |> Logger.warning()
-
-            {:halt, {:error, "Failed to decode #{inspect(mapping.name)}. #{inspect(other)}"}}
+          {:error, %DecodeError{}} = error ->
+            {:halt, error}
         end
 
       mapping, {:ok, acc} ->
@@ -929,33 +1013,25 @@ defmodule ModBoss do
     end)
   end
 
-  defp decode_value(%Mapping{} = mapping, context) do
-    with {module, function, args} <- get_decode_mfa(mapping, context) do
-      apply(module, function, args)
+  defp decode_value(schema, %Mapping{} = mapping, context) do
+    with {module, function, args} <- get_mfa(:decode, mapping, context),
+         {:ok, decoded} <- do_apply(module, function, args) do
+      {:ok, decoded}
+    else
+      {:error, reason} -> {:error, decode_error(schema, mapping, reason)}
+      {:invalid_return, msg} -> raise decode_error(schema, mapping, msg)
+      {:undefined_function, msg} -> raise decode_error(schema, mapping, msg)
+      {:duplicate_function, msg} -> raise decode_error(schema, mapping, msg)
     end
   end
 
-  defp get_decode_mfa(%Mapping{as: {module, as}} = mapping, context) do
-    function = String.to_atom("decode_#{as}")
-
-    has_arity_1 = exists?(module, function, 1)
-    has_arity_2 = exists?(module, function, 2)
-
-    cond do
-      has_arity_1 and has_arity_2 ->
-        {:error, "Please define #{inspect(module)}.#{function}/1 or #{function}/2, but not both."}
-
-      has_arity_2 ->
-        metadata = ModBoss.Encoding.Metadata.from_mapping(mapping, context)
-        {module, function, [mapping.encoded_value, metadata]}
-
-      has_arity_1 ->
-        {module, function, [mapping.encoded_value]}
-
-      true ->
-        {:error,
-         "Expected #{inspect(module)}.#{function}/1 or #{function}/2 to be defined for ModBoss mapping #{inspect(mapping.name)}."}
-    end
+  defp decode_error(schema, %Mapping{} = mapping, reason) do
+    %DecodeError{
+      schema: schema,
+      name: mapping.name,
+      value: mapping.encoded_value,
+      reason: reason
+    }
   end
 
   defp verify_value_count(mapping, encoded) do
@@ -966,8 +1042,8 @@ defmodule ModBoss do
         :ok
 
       _ ->
-        {:error,
-         "Encoded value #{inspect(encoded)} for #{inspect(mapping.name)} does not match the number of mapped addresses."}
+        {:value_count_mismatch,
+         "Encoded value #{inspect(encoded)} does not match the number of mapped addresses."}
     end
   end
 
@@ -980,7 +1056,7 @@ defmodule ModBoss do
   defp ensure_module_loaded!(module) do
     case Code.ensure_loaded(module) do
       {:module, ^module} -> module
-      {:error, reason} -> raise("Unable to load #{inspect(module)}: #{inspect(reason)}")
+      {:error, reason} -> raise("Unable to load #{inspect(module)}: #{inspect(reason)}.")
     end
   end
 end

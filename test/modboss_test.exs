@@ -2,6 +2,19 @@ defmodule ModBossTest do
   use ExUnit.Case, async: true
   import ModBoss.CallbackHelpers
 
+  alias ModBoss.EncodeError
+  alias ModBoss.DecodeError
+
+  @error_reasons [
+    :an_atom,
+    42,
+    nil,
+    [:a, :list],
+    {:a, :tuple},
+    %{a: :map},
+    %ArgumentError{message: "an exception"}
+  ]
+
   @readable_types [:holding_register, :input_register, :coil, :discrete_input]
   @writeable_types [:holding_register, :coil]
 
@@ -289,16 +302,18 @@ defmodule ModBossTest do
       assert %{foo: :a, qux: [:x, :y, :z]} == result
     end
 
-    test "returns an error if any mapping names are unrecognized" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema."} =
-               ModBoss.read(FakeSchema, [:foobar, :bazqux], read_func(device))
+    test "raises if any mapping names are unrecognized" do
+      assert_raise ArgumentError,
+                   "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema.",
+                   fn ->
+                     ModBoss.read(FakeSchema, [:foobar, :bazqux], unreachable_callback())
+                   end
     end
 
-    test "returns an error when a name is repeated" do
-      assert {:error, "Duplicate mapping(s) :foo for ModBossTest.FakeSchema."} =
-               ModBoss.read(FakeSchema, [:foo, :foo], unreachable_callback())
+    test "raises when a name is repeated" do
+      assert_raise ArgumentError, "Duplicate mapping(s) :foo for ModBossTest.FakeSchema.", fn ->
+        ModBoss.read(FakeSchema, [:foo, :foo], unreachable_callback())
+      end
     end
 
     Enum.each(@readable_types, fn object_type ->
@@ -517,11 +532,12 @@ defmodule ModBossTest do
       end
     end
 
-    test "refuses to read unless all mappings are declared readable" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "ModBoss Mapping(s) :baz in ModBossTest.FakeSchema are not readable."} =
-               ModBoss.read(FakeSchema, [:bar, :baz], read_func(device))
+    test "raises unless all mappings are declared readable" do
+      assert_raise ArgumentError,
+                   "ModBoss Mapping(s) :baz in ModBossTest.FakeSchema are not readable.",
+                   fn ->
+                     ModBoss.read(FakeSchema, [:bar, :baz], unreachable_callback())
+                   end
     end
 
     test "batches contiguous reads for each type up to the Modbus protocol's maximum" do
@@ -790,7 +806,7 @@ defmodule ModBossTest do
 
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, ~r/exceeds the max read batch size of 2/, fn ->
+      assert_raise ArgumentError, ~r/exceeds the max read batch size of 2/, fn ->
         ModBoss.read(schema, :foo, read_func(device), max_batch: 2)
       end
     end
@@ -834,14 +850,14 @@ defmodule ModBossTest do
       ]
 
       for max_batch <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_batch/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_batch/, fn ->
           ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batch: max_batch)
         end
       end
     end
 
     test "lists the valid types when `:max_batch` has an unrecognized type" do
-      assert_raise RuntimeError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
+      assert_raise ArgumentError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batch: [holding_registers: 1])
       end
     end
@@ -855,6 +871,12 @@ defmodule ModBossTest do
     test "raises on unrecognized opts" do
       assert_raise ArgumentError, ~r/unknown keys \[:max_batches\]/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_batches: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.read(FakeSchema, :foo, unreachable_callback(), context: [a: 1])
       end
     end
 
@@ -1068,7 +1090,7 @@ defmodule ModBossTest do
       assert {:ok, :on} = ModBoss.read(schema, :switch, read_func(device))
     end
 
-    test "returns error when external decode function has both arities" do
+    test "raises error when external decode function has both arities" do
       decoder_module = unique_module()
       schema = unique_module()
 
@@ -1092,11 +1114,14 @@ defmodule ModBossTest do
       device = start_supervised!({Agent, fn -> @initial_state end})
       set_objects(device, %{{:holding_register, 1} => 1})
 
-      assert {:error, message} = ModBoss.read(schema, :switch, read_func(device))
-      assert message =~ "decode_toggle/1 or decode_toggle/2, but not both"
+      assert_raise DecodeError,
+                   ~r{Please define #{inspect(decoder_module)}.decode_toggle/1 or decode_toggle/2},
+                   fn ->
+                     ModBoss.read(schema, :switch, read_func(device))
+                   end
     end
 
-    test "returns error when external decode function has neither arity" do
+    test "raises error when external decode function has neither arity" do
       decoder_module = unique_module()
       schema = unique_module()
 
@@ -1119,8 +1144,11 @@ defmodule ModBossTest do
       device = start_supervised!({Agent, fn -> @initial_state end})
       set_objects(device, %{{:holding_register, 1} => 1})
 
-      assert {:error, message} = ModBoss.read(schema, :switch, read_func(device))
-      assert message =~ "decode_toggle"
+      assert_raise DecodeError,
+                   ~r{Expected #{inspect(decoder_module)} to define decode_toggle/1 or decode_toggle/2.},
+                   fn ->
+                     ModBoss.read(schema, :switch, read_func(device))
+                   end
     end
 
     test "context option flows through to decode metadata" do
@@ -1191,7 +1219,7 @@ defmodule ModBossTest do
 
         def decode_boolean(0), do: {:ok, false}
         def decode_boolean(1), do: {:ok, true}
-        def decode_boolean(value), do: {:error, "Not sure what to do with \#{value}."}
+        def decode_boolean(_), do: {:error, "Invalid value."}
       end
       """)
 
@@ -1203,8 +1231,70 @@ defmodule ModBossTest do
         {:holding_register, 2} => 33
       })
 
-      message = "Failed to decode :nope. Not sure what to do with 33."
-      assert {:error, ^message} = ModBoss.read(schema, [:yep, :nope], read_func(device))
+      assert {:error, error} = ModBoss.read(schema, [:yep, :nope], read_func(device))
+
+      assert error == %DecodeError{
+               schema: schema,
+               name: :nope,
+               value: 33,
+               reason: "Invalid value."
+             }
+    end
+
+    test "accepts any error reason from a decode function" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing
+        end
+
+        def decode_thing(_value, metadata), do: {:error, metadata.context.reason}
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, %{{:holding_register, 1} => 0})
+
+      for reason <- @error_reasons do
+        assert {:error, error} =
+                 ModBoss.read(schema, :foo, read_func(device), context: %{reason: reason})
+
+        assert %ModBoss.DecodeError{
+                 schema: schema,
+                 name: :foo,
+                 value: 0,
+                 reason: reason
+               } == error
+      end
+    end
+
+    test "raises when a decode function returns something other than an ok/error tuple" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing
+        end
+
+        def decode_thing(_value), do: :oops
+      end
+      """)
+
+      device = start_supervised!({Agent, fn -> @initial_state end})
+      set_objects(device, %{{:holding_register, 1} => 0})
+
+      assert_raise DecodeError,
+                   "Failed to decode :foo. Expected {:ok, term} or {:error, term}, got :oops.",
+                   fn ->
+                     ModBoss.read(schema, :foo, read_func(device))
+                   end
     end
 
     test "allows reading of 'raw' values" do
@@ -1595,7 +1685,7 @@ defmodule ModBossTest do
 
       # max_gap as a map
       for {key, value} <- invalid_gaps do
-        assert_raise RuntimeError, ~r"Invalid max_gap size", fn ->
+        assert_raise ArgumentError, ~r"Invalid max_gap size", fn ->
           ModBoss.read(schema, [:first_group, :second_group], read_func(device),
             max_gap: %{key => value}
           )
@@ -1604,7 +1694,7 @@ defmodule ModBossTest do
 
       # max_gap as a keyword list
       for {key, value} <- invalid_gaps do
-        assert_raise RuntimeError, ~r"Invalid max_gap size", fn ->
+        assert_raise ArgumentError, ~r"Invalid max_gap size", fn ->
           ModBoss.read(schema, [:first_group, :second_group], read_func(device),
             max_gap: [{key, value}]
           )
@@ -1624,14 +1714,14 @@ defmodule ModBossTest do
       ]
 
       for max_gap <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_gap/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_gap/, fn ->
           ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: max_gap)
         end
       end
     end
 
     test "lists the valid types when `:max_gap` has an unrecognized type" do
-      assert_raise RuntimeError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
+      assert_raise ArgumentError, ~r/\[:holding_registers\].*:holding_register\b/, fn ->
         ModBoss.read(FakeSchema, :foo, unreachable_callback(), max_gap: [holding_registers: 1])
       end
     end
@@ -2107,7 +2197,19 @@ defmodule ModBossTest do
 
       flaky_read = flakify(read_func(device), fn -> {:error, "flaky"} end, flakes: 2)
 
-      assert {:error, "flaky"} = ModBoss.read(FakeSchema, :foo, flaky_read, max_attempts: 2)
+      assert {:error, error} = ModBoss.read(FakeSchema, :foo, flaky_read, max_attempts: 2)
+
+      assert error == %ModBoss.ReadError{
+               schema: FakeSchema,
+               object_type: :holding_register,
+               starting_address: 1,
+               address_count: 1,
+               attempts: 2,
+               reason: "flaky"
+             }
+
+      assert Exception.message(error) ==
+               "Failed to read 1 :holding_register object(s) starting at address 1 after 2 attempt(s). flaky"
     end
 
     test "max_attempts retries are per-callback, not per-operation" do
@@ -2157,15 +2259,15 @@ defmodule ModBossTest do
     test "max_attempts raises on invalid values" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: 0)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: -1)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.read(FakeSchema, :foo, read_func(device), max_attempts: "foo")
       end
     end
@@ -2184,14 +2286,15 @@ defmodule ModBossTest do
       assert %{{:holding_register, 3} => 1, {:holding_register, 15} => 1234} = get_objects(device)
     end
 
-    test "returns an error if any mapping names are unrecognized" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema."} =
-               ModBoss.write(FakeSchema, %{foobar: 1, bazqux: 2}, write_func(device))
+    test "raises if any mapping names are unrecognized" do
+      assert_raise ArgumentError,
+                   "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema.",
+                   fn ->
+                     ModBoss.write(FakeSchema, %{foobar: 1, bazqux: 2}, unreachable_callback())
+                   end
     end
 
-    test "refuses to write unless all mappings are declared writable" do
+    test "raises unless all mappings are declared writable" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
       initial_values = %{
@@ -2202,8 +2305,11 @@ defmodule ModBossTest do
 
       set_objects(device, initial_values)
 
-      assert {:error, "ModBoss Mapping(s) :foo, :bar in ModBossTest.FakeSchema are not writable."} =
-               ModBoss.write(FakeSchema, %{foo: 1, bar: 2, baz: 3}, write_func(device))
+      assert_raise ArgumentError,
+                   "ModBoss Mapping(s) :foo, :bar in ModBossTest.FakeSchema are not writable.",
+                   fn ->
+                     ModBoss.write(FakeSchema, %{foo: 1, bar: 2, baz: 3}, write_func(device))
+                   end
 
       assert get_objects(device) == initial_values
 
@@ -2560,7 +2666,7 @@ defmodule ModBossTest do
       assert %{{:holding_register, 1} => 1} = get_objects(device)
     end
 
-    test "returns error when external encode function has both arities" do
+    test "raises error when external encode function has both arities" do
       encoder_module = unique_module()
       schema = unique_module()
 
@@ -2581,13 +2687,12 @@ defmodule ModBossTest do
       end
       """)
 
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, message} = ModBoss.write(schema, %{switch: :on}, write_func(device))
-      assert message =~ "encode_toggle/1 or encode_toggle/2, but not both"
+      assert_raise EncodeError, ~r{encode_toggle/1 or encode_toggle/2, but not both}, fn ->
+        ModBoss.write(schema, %{switch: :on}, unreachable_callback())
+      end
     end
 
-    test "returns error when external encode function has neither arity" do
+    test "raises error when external encode function has neither arity" do
       encoder_module = unique_module()
       schema = unique_module()
 
@@ -2607,18 +2712,66 @@ defmodule ModBossTest do
       end
       """)
 
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, message} = ModBoss.write(schema, %{switch: :on}, write_func(device))
-      assert message =~ "encode_toggle"
+      assert_raise EncodeError,
+                   "Failed to encode :switch. Expected #{inspect(encoder_module)} to define encode_toggle/1 or encode_toggle/2.",
+                   fn ->
+                     ModBoss.write(schema, %{switch: :on}, unreachable_callback())
+                   end
     end
 
-    test "returns an error if the number of values doesn't match the number of mapped addresses" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
+    test "accepts any error reason from an encode function" do
+      schema = unique_module()
 
-      assert {:error,
-              "Failed to encode :qux. Encoded value [100, 200] for :qux does not match the number of mapped addresses."} =
-               ModBoss.write(FakeSchema, %{qux: [100, 200]}, write_func(device))
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(_value, metadata), do: {:error, metadata.context.error_reason}
+      end
+      """)
+
+      for reason <- @error_reasons do
+        assert {:error, error} =
+                 ModBoss.write(schema, [foo: 1], unreachable_callback(),
+                   context: %{error_reason: reason}
+                 )
+
+        assert error == %EncodeError{schema: schema, name: :foo, value: 1, reason: reason}
+      end
+    end
+
+    test "raises when an encode function returns something other than an ok/error tuple" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(_value), do: :oops
+      end
+      """)
+
+      assert_raise EncodeError,
+                   "Failed to encode :foo. Expected {:ok, term} or {:error, term}, got :oops.",
+                   fn ->
+                     ModBoss.write(schema, [foo: 1], unreachable_callback())
+                   end
+    end
+
+    test "raises an error if the number of values doesn't match the number of mapped addresses" do
+      assert_raise EncodeError,
+                   "Failed to encode :qux. Encoded value [100, 200] does not match the number of mapped addresses.",
+                   fn ->
+                     ModBoss.write(FakeSchema, %{qux: [100, 200]}, unreachable_callback())
+                   end
     end
 
     test "batches contiguous writes for each object type up to the Modbus protocol's maximum" do
@@ -2844,12 +2997,12 @@ defmodule ModBossTest do
 
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, ~r/exceeds the max write batch size of 2/, fn ->
+      assert_raise ArgumentError, ~r/exceeds the max write batch size of 2/, fn ->
         ModBoss.write(schema, [foo: [1, 2, 3]], write_func(device), max_batch: 2)
       end
     end
 
-    test "returns an error when a name is repeated" do
+    test "raises when a name is repeated" do
       schema = unique_module()
 
       Code.compile_string("""
@@ -2862,8 +3015,9 @@ defmodule ModBossTest do
       end
       """)
 
-      assert {:error, message} = ModBoss.write(schema, [foo: 1, foo: 2], unreachable_callback())
-      assert message == "Duplicate mapping(s) :foo for #{inspect(schema)}."
+      assert_raise ArgumentError, "Duplicate mapping(s) :foo for #{inspect(schema)}.", fn ->
+        ModBoss.write(schema, [foo: 1, foo: 2], unreachable_callback())
+      end
     end
 
     test "raises when `:max_batch` is invalid" do
@@ -2882,7 +3036,7 @@ defmodule ModBossTest do
       ]
 
       for max_batch <- invalid do
-        assert_raise RuntimeError, ~r/Invalid max_batch/, fn ->
+        assert_raise ArgumentError, ~r/Invalid max_batch/, fn ->
           ModBoss.write(FakeSchema, [baz: 99], unreachable_callback(), max_batch: max_batch)
         end
       end
@@ -2903,6 +3057,12 @@ defmodule ModBossTest do
       end
     end
 
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.write(FakeSchema, [baz: 99], unreachable_callback(), context: [a: 1])
+      end
+    end
+
     test "max_attempts retries on error and succeeds" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
@@ -2917,7 +3077,20 @@ defmodule ModBossTest do
 
       flaky_write = flakify(write_func(device), fn -> {:error, "flaky"} end, flakes: 2)
 
-      {:error, "flaky"} = ModBoss.write(FakeSchema, [baz: 99], flaky_write, max_attempts: 2)
+      assert {:error, error} =
+               ModBoss.write(FakeSchema, [baz: 99], flaky_write, max_attempts: 2)
+
+      assert error == %ModBoss.WriteError{
+               schema: FakeSchema,
+               object_type: :holding_register,
+               starting_address: 3,
+               address_count: 1,
+               attempts: 2,
+               reason: "flaky"
+             }
+
+      assert Exception.message(error) ==
+               "Failed to write 1 :holding_register object(s) starting at address 3 after 2 attempt(s). flaky"
     end
 
     test "max_attempts does not retry on raise" do
@@ -2938,11 +3111,11 @@ defmodule ModBossTest do
     test "max_attempts raises on invalid values" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.write(FakeSchema, [baz: 99], write_func(device), max_attempts: 0)
       end
 
-      assert_raise RuntimeError, fn ->
+      assert_raise ArgumentError, fn ->
         ModBoss.write(FakeSchema, [baz: 99], write_func(device), max_attempts: -1)
       end
     end
@@ -3053,7 +3226,7 @@ defmodule ModBossTest do
                ModBoss.encode(schema, [temp: 212], context: %{unit: :fahrenheit})
     end
 
-    test "returns an error if any mapping names are unrecognized" do
+    test "raises if any mapping names are unrecognized" do
       schema = unique_module()
 
       Code.compile_string("""
@@ -3067,10 +3240,30 @@ defmodule ModBossTest do
       end
       """)
 
-      assert {:error, message} = ModBoss.encode(schema, %{foo: 1, bar: 2, baz: 3})
-      assert String.match?(message, ~r/Unknown mapping/i)
+      assert_raise ArgumentError, "Unknown mapping(s) :baz for #{inspect(schema)}.", fn ->
+        ModBoss.encode(schema, %{foo: 1, bar: 2, baz: 3})
+      end
 
       assert {:ok, _encoded_values} = ModBoss.encode(schema, %{foo: 1, bar: 2})
+    end
+
+    test "returns an EncodeError when an encode function returns an error" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(_value), do: {:error, "too big"}
+      end
+      """)
+
+      assert {:error, error} = ModBoss.encode(schema, foo: 1)
+      assert error == %EncodeError{schema: schema, name: :foo, value: 1, reason: "too big"}
     end
 
     test "skips encoding unsupported conditional mappings" do
@@ -3092,6 +3285,24 @@ defmodule ModBossTest do
 
       assert {:ok, %{{:holding_register, 1} => 10, {:holding_register, 2} => 20}} ==
                ModBoss.encode(schema, %{foo: 10, bar: 20}, context: %{supported: true})
+    end
+
+    test "raises on duplicate opts" do
+      assert_raise ArgumentError, ~r/duplicate keys \[:context\]/, fn ->
+        ModBoss.encode(FakeSchema, [], context: %{}, context: %{})
+      end
+    end
+
+    test "raises on unrecognized opts" do
+      assert_raise ArgumentError, ~r/unknown keys \[:max_batch\]/, fn ->
+        ModBoss.encode(FakeSchema, [], max_batch: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.encode(FakeSchema, [], context: [a: 1])
+      end
     end
   end
 

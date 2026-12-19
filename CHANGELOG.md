@@ -4,27 +4,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [unreleased]
 
-### Changed
-
-- Rename the `names` telemetry metadata to `requested_names` on
-  `[:modboss, :read]`/`[:modboss, :write]` events.
-- Rename the `total_attempts` telemetry measurement to `callback_invocations`
-  on `[:modboss, :read]`/`[:modboss, :write]` events.
-- `batches` telemetry now counts the total number of batches the
-  operation's addresses were divided into (i.e. the planned batches)
-  rather than how many were actually attempted before a partial failure.
-- `:max_batch_reads`/`:max_batch_writes` schema options now use singular
-  object type keys (e.g. `max_batch_reads: [holding_register: 100]`)
-  instead of plural ones (e.g. `max_batch_reads: [holding_registers: 100]`).
-- Unrecognized or duplicate keys, and values that aren't positive integers within
-  the Modbus protocol limits, in `:max_batch_reads`/`:max_batch_writes` now raise a
-  `CompileError` instead of being silently ignored.
-- Unrecognized or duplicate options to `use ModBoss.Schema` now raise an `ArgumentError`
-  instead of being silently ignored.
-- Unrecognized or duplicate opts passed to `ModBoss.read/4` and `ModBoss.write/4` now raise
-  an `ArgumentError` (previously a `RuntimeError` for unrecognized opts; duplicates were
-  accepted).
-
 ### Added
 
 - Add a `:max_batch` option to `ModBoss.read/4` and `ModBoss.write/4`, which overrides
@@ -43,6 +22,49 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add a `retries` measurement to `[:modboss, :read, :stop]`/`[:modboss, :write, :stop]`
   events; indicates the number of `read_func`/`write_func` invocations that were not the
   first attempt for their batch (because the first attempt failed).
+
+### Changed
+
+- Rename the `names` telemetry metadata to `requested_names` on
+  `[:modboss, :read]`/`[:modboss, :write]` events.
+- Rename the `total_attempts` telemetry measurement to `callback_invocations`
+  on `[:modboss, :read]`/`[:modboss, :write]` events.
+- `batches` telemetry now counts the total number of batches the
+  operation's addresses were divided into (i.e. the planned batches)
+  rather than how many were actually attempted before a partial failure.
+- `:max_batch_reads`/`:max_batch_writes` schema options now use singular
+  object type keys (e.g. `max_batch_reads: [holding_register: 100]`)
+  instead of plural ones (e.g. `max_batch_reads: [holding_registers: 100]`).
+- Unrecognized or duplicate keys, and values that aren't positive integers within
+  the Modbus protocol limits, in `:max_batch_reads`/`:max_batch_writes` now raise a
+  `CompileError` (previously unrecognized and duplicate keys were silently ignored, and
+  invalid values were used as-is).
+- Unrecognized or duplicate options to `use ModBoss.Schema` now raise an `ArgumentError`
+  instead of being silently ignored.
+- Unrecognized or duplicate opts passed to `ModBoss.read/4`, `ModBoss.write/4`, and
+  `ModBoss.encode/3` now raise an `ArgumentError` (previously a `RuntimeError` for
+  unrecognized opts; duplicates were accepted).
+- Duplicate object types in `:max_gap` now raise an `ArgumentError` (previously the last one
+  won), and errors for unrecognized types list the valid ones.
+- Invalid values for `:max_gap`, `:max_attempts`, and `:context`, and mappings that exceed
+  the max batch size, now raise an `ArgumentError` instead of a `RuntimeError`.
+- Unknown mapping names, and mappings that aren't readable (for `ModBoss.read/4`) or
+  writable (for `ModBoss.write/4`), now raise an `ArgumentError` instead of returning an
+  error tuple. Duplicate mapping names passed to `ModBoss.read/4`, `ModBoss.write/4`, or
+  `ModBoss.encode/3` also raise an `ArgumentError` (previously they were accepted).
+- Encode/decode functions may now return `{:error, reason}` with any `reason`, not just a string.
+- When an encode/decode function returns `{:error, reason}`, `ModBoss.read/4` now returns
+  `{:error, %ModBoss.DecodeError{}}`, and `ModBoss.write/4` and `ModBoss.encode/3`
+  return `{:error, %ModBoss.EncodeError{}}`, instead of an error message string.
+  Use `Exception.message/1` for the previous message text.
+- Schema bugs in encode/decode functions now raise `ModBoss.EncodeError` or `ModBoss.DecodeError`
+  instead of returning an error tuple.
+- When `read_func`/`write_func` returns `{:error, reason}` on its final attempt,
+  `ModBoss.read/4` now returns `{:error, %ModBoss.ReadError{}}` and `ModBoss.write/4` returns
+  `{:error, %ModBoss.WriteError{}}`, instead of the callback's error tuple as-is. The structs
+  carry the original `reason` along with the failed batch's object type, starting address,
+  address count, and number of attempts. Per-callback telemetry events still report the
+  callback's raw result.
 
 ### Removed
 
