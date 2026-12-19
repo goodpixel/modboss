@@ -20,7 +20,7 @@ defmodule ModBoss.Encoding.Metadata do
   `ModBoss.Encoding.encode_ascii/2` for an example.
   """
 
-  alias ModBoss.Mapping
+  alias ModBoss.Schema.Mapping
 
   @type t() :: %__MODULE__{
           name: Mapping.name(),

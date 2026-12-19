@@ -16,8 +16,8 @@ defmodule ModBoss.WriteError do
 
   @type t :: %__MODULE__{
           schema: module(),
-          object_type: ModBoss.Mapping.object_type(),
-          starting_address: ModBoss.Mapping.address(),
+          object_type: ModBoss.Schema.Mapping.object_type(),
+          starting_address: ModBoss.Schema.Mapping.address(),
           address_count: pos_integer(),
           attempts: pos_integer(),
           reason: any()

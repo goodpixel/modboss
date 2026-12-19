@@ -1,4 +1,4 @@
-defmodule ModBoss.Mapping do
+defmodule ModBoss.Schema.Mapping do
   @moduledoc """
   Struct representing a modbus mapping.
   """
@@ -75,7 +75,7 @@ defmodule ModBoss.Mapping do
   end
 
   @doc """
-  Get the Range of addresses for the given `ModBoss.Mapping`
+  Get the Range of addresses for the given `ModBoss.Schema.Mapping`
   """
   def address_range(%__MODULE__{starting_address: start, address_count: count}) do
     start..(start + count - 1)

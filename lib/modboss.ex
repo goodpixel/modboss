@@ -11,13 +11,13 @@ defmodule ModBoss do
   `ModBoss.Telemetry` for all event names, measurements, and metadata.
   """
 
-  require ModBoss.Mapping
+  require ModBoss.Schema.Mapping
 
   alias ModBoss.DecodeError
   alias ModBoss.EncodeError
-  alias ModBoss.Mapping
   alias ModBoss.ReadError
   alias ModBoss.Schema
+  alias ModBoss.Schema.Mapping
   alias ModBoss.WriteError
 
   @typep mode :: :read | :write
