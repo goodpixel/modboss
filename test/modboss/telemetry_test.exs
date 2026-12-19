@@ -573,7 +573,9 @@ defmodule ModBoss.TelemetryTest do
     end
 
     test "does not emit events for validation errors (e.g. unknown names)", %{device: device} do
-      {:error, _} = ModBoss.read(TestSchema, :nonexistent, read_func(device))
+      assert_raise ArgumentError, fn ->
+        ModBoss.read(TestSchema, :nonexistent, read_func(device))
+      end
 
       refute_receive {:telemetry, [:modboss, :read, :start], _, _}
       refute_receive {:telemetry, [:modboss, :read_callback, :start], _, _}
@@ -873,7 +875,9 @@ defmodule ModBoss.TelemetryTest do
     end
 
     test "does not emit events for validation errors (e.g. unknown names)", %{device: device} do
-      {:error, _} = ModBoss.write(TestSchema, [nonexistent: 1], write_func(device))
+      assert_raise ArgumentError, fn ->
+        ModBoss.write(TestSchema, [nonexistent: 1], write_func(device))
+      end
 
       refute_receive {:telemetry, [:modboss, :write, :start], _, _}
       refute_receive {:telemetry, [:modboss, :write_callback, :start], _, _}

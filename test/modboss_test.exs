@@ -302,16 +302,18 @@ defmodule ModBossTest do
       assert %{foo: :a, qux: [:x, :y, :z]} == result
     end
 
-    test "returns an error if any mapping names are unrecognized" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema."} =
-               ModBoss.read(FakeSchema, [:foobar, :bazqux], read_func(device))
+    test "raises if any mapping names are unrecognized" do
+      assert_raise ArgumentError,
+                   "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema.",
+                   fn ->
+                     ModBoss.read(FakeSchema, [:foobar, :bazqux], unreachable_callback())
+                   end
     end
 
-    test "returns an error when a name is repeated" do
-      assert {:error, "Duplicate mapping(s) :foo for ModBossTest.FakeSchema."} =
-               ModBoss.read(FakeSchema, [:foo, :foo], unreachable_callback())
+    test "raises when a name is repeated" do
+      assert_raise ArgumentError, "Duplicate mapping(s) :foo for ModBossTest.FakeSchema.", fn ->
+        ModBoss.read(FakeSchema, [:foo, :foo], unreachable_callback())
+      end
     end
 
     Enum.each(@readable_types, fn object_type ->
@@ -530,11 +532,12 @@ defmodule ModBossTest do
       end
     end
 
-    test "refuses to read unless all mappings are declared readable" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "ModBoss Mapping(s) :baz in ModBossTest.FakeSchema are not readable."} =
-               ModBoss.read(FakeSchema, [:bar, :baz], read_func(device))
+    test "raises unless all mappings are declared readable" do
+      assert_raise ArgumentError,
+                   "ModBoss Mapping(s) :baz in ModBossTest.FakeSchema are not readable.",
+                   fn ->
+                     ModBoss.read(FakeSchema, [:bar, :baz], unreachable_callback())
+                   end
     end
 
     test "batches contiguous reads for each type up to the Modbus protocol's maximum" do
@@ -2271,14 +2274,15 @@ defmodule ModBossTest do
       assert %{{:holding_register, 3} => 1, {:holding_register, 15} => 1234} = get_objects(device)
     end
 
-    test "returns an error if any mapping names are unrecognized" do
-      device = start_supervised!({Agent, fn -> @initial_state end})
-
-      assert {:error, "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema."} =
-               ModBoss.write(FakeSchema, %{foobar: 1, bazqux: 2}, write_func(device))
+    test "raises if any mapping names are unrecognized" do
+      assert_raise ArgumentError,
+                   "Unknown mapping(s) :foobar, :bazqux for ModBossTest.FakeSchema.",
+                   fn ->
+                     ModBoss.write(FakeSchema, %{foobar: 1, bazqux: 2}, unreachable_callback())
+                   end
     end
 
-    test "refuses to write unless all mappings are declared writable" do
+    test "raises unless all mappings are declared writable" do
       device = start_supervised!({Agent, fn -> @initial_state end})
 
       initial_values = %{
@@ -2289,8 +2293,11 @@ defmodule ModBossTest do
 
       set_objects(device, initial_values)
 
-      assert {:error, "ModBoss Mapping(s) :foo, :bar in ModBossTest.FakeSchema are not writable."} =
-               ModBoss.write(FakeSchema, %{foo: 1, bar: 2, baz: 3}, write_func(device))
+      assert_raise ArgumentError,
+                   "ModBoss Mapping(s) :foo, :bar in ModBossTest.FakeSchema are not writable.",
+                   fn ->
+                     ModBoss.write(FakeSchema, %{foo: 1, bar: 2, baz: 3}, write_func(device))
+                   end
 
       assert get_objects(device) == initial_values
 
@@ -2983,7 +2990,7 @@ defmodule ModBossTest do
       end
     end
 
-    test "returns an error when a name is repeated" do
+    test "raises when a name is repeated" do
       schema = unique_module()
 
       Code.compile_string("""
@@ -2996,8 +3003,9 @@ defmodule ModBossTest do
       end
       """)
 
-      assert {:error, message} = ModBoss.write(schema, [foo: 1, foo: 2], unreachable_callback())
-      assert message == "Duplicate mapping(s) :foo for #{inspect(schema)}."
+      assert_raise ArgumentError, "Duplicate mapping(s) :foo for #{inspect(schema)}.", fn ->
+        ModBoss.write(schema, [foo: 1, foo: 2], unreachable_callback())
+      end
     end
 
     test "raises when `:max_batch` is invalid" do
@@ -3193,7 +3201,7 @@ defmodule ModBossTest do
                ModBoss.encode(schema, [temp: 212], context: %{unit: :fahrenheit})
     end
 
-    test "returns an error if any mapping names are unrecognized" do
+    test "raises if any mapping names are unrecognized" do
       schema = unique_module()
 
       Code.compile_string("""
@@ -3207,8 +3215,9 @@ defmodule ModBossTest do
       end
       """)
 
-      assert {:error, message} = ModBoss.encode(schema, %{foo: 1, bar: 2, baz: 3})
-      assert String.match?(message, ~r/Unknown mapping/i)
+      assert_raise ArgumentError, "Unknown mapping(s) :baz for #{inspect(schema)}.", fn ->
+        ModBoss.encode(schema, %{foo: 1, bar: 2, baz: 3})
+      end
 
       assert {:ok, _encoded_values} = ModBoss.encode(schema, %{foo: 1, bar: 2})
     end

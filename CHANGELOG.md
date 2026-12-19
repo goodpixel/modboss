@@ -48,6 +48,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   won), and errors for unrecognized types list the valid ones.
 - Invalid values for `:max_gap`, `:max_attempts`, and `:context`, and mappings that exceed
   the max batch size, now raise an `ArgumentError` instead of a `RuntimeError`.
+- Unknown mapping names, and mappings that aren't readable (for `ModBoss.read/4`) or
+  writable (for `ModBoss.write/4`), now raise an `ArgumentError` instead of returning an
+  error tuple. Duplicate mapping names passed to `ModBoss.read/4`, `ModBoss.write/4`, or
+  `ModBoss.encode/3` also raise an `ArgumentError` (previously they were accepted).
 - Encode/decode functions may now return `{:error, reason}` with any `reason`, not just a string.
 - When an encode/decode function returns `{:error, reason}`, `ModBoss.read/4` now returns
   `{:error, %ModBoss.DecodeError{}}`, and `ModBoss.write/4` and `ModBoss.encode/3`

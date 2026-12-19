@@ -151,13 +151,12 @@ defmodule ModBoss do
       {:ok, %{foo: [75], bar: [16706, 17152]}}
   """
   @spec read(module(), atom() | [atom()], read_func(), keyword()) ::
-          {:ok, any()} | {:error, DecodeError.t() | String.t() | any()}
+          {:ok, any()} | {:error, DecodeError.t() | any()}
   def read(module, name_or_names, read_func, opts \\ []) do
     {names, opts} = evaluate_read_opts(module, name_or_names, opts)
 
-    with {:ok, mappings} <- get_mappings(:readable, module, names) do
-      do_reads(module, names, mappings, read_func, opts)
-    end
+    mappings = get_mappings!(:readable, module, names)
+    do_reads(module, names, mappings, read_func, opts)
   end
 
   @default_read_opts %{
@@ -445,14 +444,16 @@ defmodule ModBoss do
       {:ok, %{{:holding_register, 15} => 22881, {:holding_register, 16} => 30976}}
   """
   @spec encode(module(), values(), keyword()) ::
-          {:ok, map()} | {:error, EncodeError.t() | String.t()}
+          {:ok, map()} | {:error, EncodeError.t()}
   def encode(module, values, opts \\ []) when is_atom(module) do
     opts = evaluate_encode_opts(opts)
 
-    with {:ok, mappings} <- get_mappings(:any, module, get_keys(values)),
-         mappings <- put_values(mappings, values),
-         mappings <- Enum.filter(mappings, &Mapping.supported?(&1, opts.context)),
-         {:ok, mappings} <- encode_mappings(module, mappings, opts.context) do
+    mappings =
+      get_mappings!(:any, module, get_keys(values))
+      |> put_values(values)
+      |> Enum.filter(&Mapping.supported?(&1, opts.context))
+
+    with {:ok, mappings} <- encode_mappings(module, mappings, opts.context) do
       {:ok, flatten_encoded_values(mappings)}
     end
   end
@@ -531,16 +532,14 @@ defmodule ModBoss do
       :ok
   """
   @spec write(module(), values(), write_func(), keyword()) ::
-          :ok | {:error, EncodeError.t() | String.t() | any()}
+          :ok | {:error, EncodeError.t() | any()}
   def write(module, values, write_func, opts \\ [])
       when is_atom(module) and is_function(write_func) do
     names = get_keys(values)
     opts = evaluate_write_opts(module, opts)
 
-    with {:ok, mappings} <- get_mappings(:writable, module, names),
-         mappings <- put_values(mappings, values) do
-      do_writes(module, names, mappings, write_func, opts)
-    end
+    mappings = get_mappings!(:writable, module, names) |> put_values(values)
+    do_writes(module, names, mappings, write_func, opts)
   end
 
   defp get_keys(params) when is_map(params), do: Map.keys(params)
@@ -564,8 +563,8 @@ defmodule ModBoss do
     end
   end
 
-  @spec get_mappings(access(), module(), list()) :: {:ok, [Mapping.t()]} | {:error, String.t()}
-  defp get_mappings(access, module, mapping_names) when is_list(mapping_names) do
+  @spec get_mappings!(access(), module(), list()) :: [Mapping.t()]
+  defp get_mappings!(access, module, mapping_names) when is_list(mapping_names) do
     schema = module.__modboss_schema__()
 
     {mappings, unknown_names} =
@@ -578,23 +577,22 @@ defmodule ModBoss do
     cond do
       Enum.any?(unknown_names) ->
         names = unknown_names |> Enum.map_join(", ", &inspect/1)
-        {:error, "Unknown mapping(s) #{names} for #{inspect(module)}."}
+        raise ArgumentError, "Unknown mapping(s) #{names} for #{inspect(module)}."
 
       Enum.any?(duplicate_names) ->
         names = duplicate_names |> Enum.map_join(", ", &inspect/1)
-        {:error, "Duplicate mapping(s) #{names} for #{inspect(module)}."}
+        raise ArgumentError, "Duplicate mapping(s) #{names} for #{inspect(module)}."
 
       access == :readable and Enum.any?(unreadable(mappings)) ->
         names = unreadable(mappings) |> Enum.map_join(", ", fn %{name: name} -> inspect(name) end)
-        {:error, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not readable."}
+        raise ArgumentError, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not readable."
 
       access == :writable and Enum.any?(unwritable(mappings)) ->
         names = unwritable(mappings) |> Enum.map_join(", ", fn %{name: name} -> inspect(name) end)
-        {:error, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not writable."}
+        raise ArgumentError, "ModBoss Mapping(s) #{names} in #{inspect(module)} are not writable."
 
       true ->
-        requested_mappings = Enum.map(mappings, &%{&1 | requested: true})
-        {:ok, requested_mappings}
+        Enum.map(mappings, &%{&1 | requested: true})
     end
   end
 
@@ -930,7 +928,7 @@ defmodule ModBoss do
   end
 
   @spec maybe_decode(module(), [Mapping.t()], map()) ::
-          {:ok, [Mapping.t()]} | {:error, DecodeError.t() | String.t()}
+          {:ok, [Mapping.t()]} | {:error, DecodeError.t()}
   defp maybe_decode(_schema, mappings, %{decode: false}), do: {:ok, mappings}
 
   defp maybe_decode(schema, mappings, %{decode: true} = opts) do
