@@ -3427,6 +3427,191 @@ defmodule ModBossTest do
     end
   end
 
+  describe "ModBoss.decode/3" do
+    test "decodes objects into values keyed by mapping name" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+        alias ModBoss.Encoding
+
+        schema do
+          holding_register 1, :flag, as: {Encoding, :boolean}
+          holding_register 2..3, :label, as: {Encoding, :ascii}
+          input_register 1, :raw
+        end
+      end
+      """)
+
+      objects = %{
+        {:holding_register, 1} => 1,
+        {:holding_register, 2} => 18537,
+        {:holding_register, 3} => 8448,
+        {:input_register, 1} => 42
+      }
+
+      assert ModBoss.decode(schema, objects) == {:ok, %{flag: true, label: "Hi!", raw: 42}}
+    end
+
+    test "returns an empty map when given no objects" do
+      assert ModBoss.decode(FakeSchema, %{}) == {:ok, %{}}
+    end
+
+    test "decodes write-only mappings" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :setpoint, as: :tenths, mode: :w
+        end
+
+        def encode_tenths(value), do: {:ok, round(value * 10)}
+        def decode_tenths(value), do: {:ok, value / 10}
+      end
+      """)
+
+      assert ModBoss.decode(schema, %{{:holding_register, 1} => 725}) == {:ok, %{setpoint: 72.5}}
+    end
+
+    test "passes `:context` to 2-arity decode functions" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :scaled
+        end
+
+        def decode_scaled(value, metadata), do: {:ok, value * metadata.context.scale}
+      end
+      """)
+
+      assert ModBoss.decode(schema, %{{:holding_register, 1} => 3}, context: %{scale: 10}) ==
+               {:ok, %{foo: 30}}
+    end
+
+    test "returns unsupported mappings without decoding them, as read/4 does" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, if: fn context -> context.has_foo end
+          holding_register 2, :bar, if: fn _ -> {false, :n_a} end
+        end
+      end
+      """)
+
+      objects = %{{:holding_register, 1} => 1, {:holding_register, 2} => 2}
+
+      assert ModBoss.decode(schema, objects, context: %{has_foo: false}) ==
+               {:ok, %{foo: nil, bar: :n_a}}
+
+      assert ModBoss.decode(schema, objects, context: %{has_foo: true}) ==
+               {:ok, %{foo: 1, bar: :n_a}}
+    end
+
+    test "raises if any objects don't belong to a mapping" do
+      objects = %{
+        {:holding_register, 1} => 1,
+        {:holding_register, 98} => 2,
+        {:holding_register, 99} => 3
+      }
+
+      assert_raise ArgumentError,
+                   "Unknown object(s) {:holding_register, 98}, {:holding_register, 99} for ModBossTest.FakeSchema.",
+                   fn -> ModBoss.decode(FakeSchema, objects) end
+    end
+
+    test "raises if any objects are malformed" do
+      for object <- [
+            {:holding_registers, 1},
+            {:holding_register, "1"},
+            {:holding_register, -1},
+            :foo
+          ] do
+        message =
+          "Invalid object #{inspect(object)}. Expected {type, address} where type is one of " <>
+            "[:coil, :discrete_input, :input_register, :holding_register] and address is a non-negative integer."
+
+        assert_raise ArgumentError, message, fn -> ModBoss.decode(FakeSchema, %{object => 1}) end
+      end
+    end
+
+    test "raises if only some of a mapping's objects are provided" do
+      objects = %{{:holding_register, 10} => 1}
+
+      assert_raise ArgumentError,
+                   "Missing object(s) {:holding_register, 11}, {:holding_register, 12} for mapping :qux in ModBossTest.FakeSchema.",
+                   fn -> ModBoss.decode(FakeSchema, objects) end
+    end
+
+    test "returns a DecodeError when a decode function returns an error" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing
+        end
+
+        def decode_thing(_value), do: {:error, "nope"}
+      end
+      """)
+
+      assert ModBoss.decode(schema, %{{:holding_register, 1} => 5}) ==
+               {:error, %DecodeError{schema: schema, name: :foo, value: 5, reason: "nope"}}
+    end
+
+    test "raises a DecodeError for a write-only mapping without a decode function" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, as: :thing, mode: :w
+        end
+
+        def encode_thing(value), do: {:ok, value}
+      end
+      """)
+
+      assert_raise DecodeError,
+                   "Failed to decode :foo. Expected #{inspect(schema)} to define decode_thing/1 or decode_thing/2.",
+                   fn -> ModBoss.decode(schema, %{{:holding_register, 1} => 5}) end
+    end
+
+    test "raises on duplicate opts" do
+      assert_raise ArgumentError, ~r/duplicate keys \[:context\]/, fn ->
+        ModBoss.decode(FakeSchema, %{}, context: %{}, context: %{})
+      end
+    end
+
+    test "raises on unrecognized opts" do
+      assert_raise ArgumentError, ~r/unknown keys \[:decode\]/, fn ->
+        ModBoss.decode(FakeSchema, %{}, decode: false)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.decode(FakeSchema, %{}, context: [a: 1])
+      end
+    end
+  end
+
   defp encode_and_set(device, schema, values) do
     {:ok, encoded} = ModBoss.encode(schema, values)
     set_objects(device, encoded)

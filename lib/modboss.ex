@@ -26,14 +26,20 @@ defmodule ModBoss do
   @type read_func :: (ModBoss.Mapping.object_type(),
                       starting_address :: ModBoss.Mapping.address(),
                       count :: ModBoss.Mapping.count() ->
-                        {:ok, any()} | {:error, any()})
+                        {:ok, raw_value() | [raw_value()]} | {:error, any()})
 
   @type write_func :: (ModBoss.Mapping.object_type(),
                        starting_address :: ModBoss.Mapping.address(),
-                       value_or_values :: any() ->
+                       value_or_values :: raw_value() | [raw_value()] ->
                          :ok | {:error, any()})
 
   @type values :: [{atom(), any()}] | %{atom() => any()}
+
+  @typedoc "A raw Modbus value: `0..65535` for registers, `0` or `1` for coils and discrete inputs."
+  @type raw_value :: non_neg_integer()
+
+  @typedoc "Raw Modbus values keyed by `{type, address}`."
+  @type objects :: %{{ModBoss.Mapping.object_type(), ModBoss.Mapping.address()} => raw_value()}
 
   # Modbus reference-number order (0x, 1x, 3x, 4x)
   @object_types [:coil, :discrete_input, :input_register, :holding_register]
@@ -482,7 +488,7 @@ defmodule ModBoss do
       {:ok, %{{:holding_register, 15} => 22881, {:holding_register, 16} => 30976}}
   """
   @spec encode(module(), values(), keyword()) ::
-          {:ok, map()} | {:error, EncodeError.t()}
+          {:ok, objects()} | {:error, EncodeError.t()}
   def encode(module, values, opts \\ []) when is_atom(module) do
     opts = evaluate_encode_opts(opts)
 
@@ -519,6 +525,109 @@ defmodule ModBoss do
   end
 
   @doc """
+  Decode objects into values per the schema without actually reading them.
+
+  The inverse of `encode/3`: takes a map with keys of the form `{type, address}` and encoded
+  values as values and returns a map of mapping names to decoded values. Every mapping
+  covered by the given objects is decoded, including write-only mappings (as long as they
+  define a decode function). Every address of each of those mappings must be included.
+
+  Mappings that aren't supported for the given context (see the `:if` option in
+  `ModBoss.Schema`) aren't decoded. As with `read/4`, their value is `nil` or the custom value
+  from their `:if` condition.
+
+  ## Opts
+    * `:context` — a map of arbitrary data that will be included in the
+      `ModBoss.Encoding.Metadata` struct passed to decode functions (when using
+      2-arity decoders) and passed to any `:if` callbacks declared in the schema.
+      Defaults to `%{}`.
+
+  ## Errors
+
+  Stops at the first decode function that returns `{:error, reason}` and returns
+  `{:error, %ModBoss.DecodeError{}}`.
+
+  Raises a `ModBoss.DecodeError` for a decode function that isn't defined or that returns an
+  invalid response.
+
+  ## Example
+
+      iex> ModBoss.decode(MyDevice.Schema, %{{:holding_register, 15} => 22881, {:holding_register, 16} => 30976})
+      {:ok, %{foo: "Yay"}}
+  """
+  @spec decode(module(), objects(), keyword()) ::
+          {:ok, %{ModBoss.Mapping.name() => any()}} | {:error, DecodeError.t()}
+  def decode(module, objects, opts \\ []) when is_atom(module) and is_map(objects) do
+    opts =
+      opts
+      |> Keyword.validate!([:context])
+      |> Enum.into(%{context: %{}})
+      |> validate!(:context)
+
+    mappings =
+      module
+      |> mappings_for_objects!(objects)
+      |> Enum.map(&Mapping.evaluate_support(&1, opts.context))
+      |> Enum.map(&%{&1 | requested: true})
+
+    {:ok, mappings} = hydrate_values(mappings, objects)
+
+    with {:ok, mappings} <- maybe_decode(module, mappings, %{decode: true, context: opts.context}) do
+      {:ok, Map.new(mappings, &{&1.name, &1.value})}
+    end
+  end
+
+  defp mappings_for_objects!(module, objects) do
+    {mappings_by_name, unknown_objects} =
+      objects
+      |> Map.keys()
+      |> Enum.reduce({%{}, []}, fn object, {mappings, unknown} ->
+        case mapping_for(module, object) do
+          nil -> {mappings, [object | unknown]}
+          mapping -> {Map.put(mappings, mapping.name, mapping), unknown}
+        end
+      end)
+
+    if unknown_objects != [] do
+      objects = unknown_objects |> Enum.sort() |> Enum.map_join(", ", &inspect/1)
+      raise ArgumentError, "Unknown object(s) #{objects} for #{inspect(module)}."
+    end
+
+    mappings = mappings_by_name |> Map.values() |> sort_mappings()
+
+    for mapping <- mappings do
+      missing_objects =
+        for address <- Mapping.address_range(mapping),
+            not Map.has_key?(objects, {mapping.type, address}),
+            do: {mapping.type, address}
+
+      if missing_objects != [] do
+        objects = Enum.map_join(missing_objects, ", ", &inspect/1)
+
+        raise ArgumentError,
+              "Missing object(s) #{objects} for mapping #{inspect(mapping.name)} in #{inspect(module)}."
+      end
+    end
+
+    mappings
+  end
+
+  defp mapping_for(module, {type, address})
+       when type in @object_types and is_integer(address) and address >= 0 do
+    Schema.mapping_at(module, type, address)
+  end
+
+  defp mapping_for(_module, object) do
+    raise ArgumentError,
+          "Invalid object #{inspect(object)}. Expected {type, address} where type is one of " <>
+            "#{inspect(@object_types)} and address is a non-negative integer."
+  end
+
+  defp sort_mappings(mappings) do
+    Enum.sort_by(mappings, &{Map.fetch!(@object_type_order, &1.type), &1.starting_address})
+  end
+
+  @doc """
   List the mappings declared in a schema.
 
   Returns a `ModBoss.Mapping` for every mapping in the schema sorted by object type
@@ -548,7 +657,7 @@ defmodule ModBoss do
 
     module.__modboss_schema__()
     |> Map.values()
-    |> Enum.sort_by(&{Map.fetch!(@object_type_order, &1.type), &1.starting_address})
+    |> sort_mappings()
     |> Enum.map(fn mapping ->
       %ModBoss.Mapping{
         name: mapping.name,
