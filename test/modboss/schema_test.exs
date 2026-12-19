@@ -443,47 +443,7 @@ defmodule ModBoss.SchemaTest do
     end
   end
 
-  describe "__modboss_mapping_names__/1" do
-    test "returns a map of address-to-Mapping lookups for the given object type" do
-      module = unique_module()
-
-      Code.compile_string("""
-      defmodule #{module} do
-        use ModBoss.Schema
-
-        schema do
-          holding_register 1..2, :foo
-          input_register 1, :bar
-          coil 1, :baz
-          discrete_input 1, :qux
-        end
-      end
-      """)
-
-      assert module.__modboss_mapping_names__(:holding_register) == %{1 => :foo, 2 => :foo}
-      assert module.__modboss_mapping_names__(:input_register) == %{1 => :bar}
-      assert module.__modboss_mapping_names__(:coil) == %{1 => :baz}
-      assert module.__modboss_mapping_names__(:discrete_input) == %{1 => :qux}
-    end
-
-    test "returns an empty map if there are no registered mappings for the object type" do
-      module = unique_module()
-
-      Code.compile_string("""
-      defmodule #{module} do
-        use ModBoss.Schema
-
-        schema do
-          holding_register 1, :foo
-        end
-      end
-      """)
-
-      assert module.__modboss_mapping_names__(:input_register) == %{}
-    end
-  end
-
-  describe "__modboss_mapping__/2" do
+  describe "mapping_at/3" do
     test "returns the ModBoss.Schema.Mapping for the given modbus object type/address" do
       module = unique_module()
 
@@ -500,11 +460,11 @@ defmodule ModBoss.SchemaTest do
       end
       """)
 
-      assert %Mapping{name: :foo} = module.__modboss_mapping__(:holding_register, 1)
-      assert %Mapping{name: :foo} = module.__modboss_mapping__(:holding_register, 2)
-      assert %Mapping{name: :bar} = module.__modboss_mapping__(:input_register, 1)
-      assert %Mapping{name: :baz} = module.__modboss_mapping__(:coil, 1)
-      assert %Mapping{name: :qux} = module.__modboss_mapping__(:discrete_input, 1)
+      assert %Mapping{name: :foo} = Schema.mapping_at(module, :holding_register, 1)
+      assert %Mapping{name: :foo} = Schema.mapping_at(module, :holding_register, 2)
+      assert %Mapping{name: :bar} = Schema.mapping_at(module, :input_register, 1)
+      assert %Mapping{name: :baz} = Schema.mapping_at(module, :coil, 1)
+      assert %Mapping{name: :qux} = Schema.mapping_at(module, :discrete_input, 1)
     end
 
     test "returns nil if no ModBoss.Schema.Mapping exists for the given modbus object type/address" do
@@ -520,8 +480,28 @@ defmodule ModBoss.SchemaTest do
       end
       """)
 
-      assert is_nil(module.__modboss_mapping__(:holding_register, 2))
-      assert is_nil(module.__modboss_mapping__(:discrete_input, 1))
+      assert is_nil(Schema.mapping_at(module, :holding_register, 2))
+      assert is_nil(Schema.mapping_at(module, :discrete_input, 1))
+    end
+
+    test "raises for an unknown object type or a non-integer address" do
+      module = unique_module()
+
+      Code.compile_string("""
+      defmodule #{module} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo
+        end
+      end
+      """)
+
+      assert_raise FunctionClauseError, fn -> Schema.mapping_at(module, :holding_registers, 1) end
+
+      assert_raise FunctionClauseError, fn ->
+        Schema.mapping_at(module, :holding_register, "1")
+      end
     end
   end
 
