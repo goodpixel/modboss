@@ -4,6 +4,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [unreleased]
 
+### Added
+
+- Add a `:max_batch` option to `ModBoss.read/4` and `ModBoss.write/4`, which overrides
+  the schema's `:max_batch_reads`/`:max_batch_writes` at runtime. Accepts a single
+  integer (applies to all types) or per-type values; types left out fall back to the
+  schema's limits. Values may exceed the schema's limits but not the Modbus protocol limits.
+- Add the `:if` schema option, allowing mappings to be conditionally supported at runtime
+  based on context. Unsupported mappings are short-circuited; they are neither read nor written
+  during `ModBoss.read/4` or `ModBoss.write/4`, and they are dropped from `ModBoss.encode/3`.
+- Add `unsupported_names` telemetry metadata to `[:modboss, :read, :stop]` /
+  `[:modboss, :write, :stop]` events—which includes names of mappings excluded because
+  their `:if` condition didn't evaluate to `true` for the provided context.
+- Add `gap_ranges` telemetry metadata to `[:modboss, :read, :stop]` events. This is a list of
+  `{type, starting_address, address_count}` tuples describing every gap bridged during the read
+  to reduce the overall number of batches required.
+- Add a `retries` measurement to `[:modboss, :read, :stop]`/`[:modboss, :write, :stop]`
+  events; indicates the number of `read_func`/`write_func` invocations that were not the
+  first attempt for their batch (because the first attempt failed).
+
 ### Changed
 
 - Rename the `names` telemetry metadata to `requested_names` on
@@ -36,25 +55,6 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Use `Exception.message/1` for the previous message text.
 - Schema bugs in encode/decode functions now raise `ModBoss.EncodeError` or `ModBoss.DecodeError`
   instead of returning an error tuple.
-
-### Added
-
-- Add a `:max_batch` option to `ModBoss.read/4` and `ModBoss.write/4`, which overrides
-  the schema's `:max_batch_reads`/`:max_batch_writes` at runtime. Accepts a single
-  integer (applies to all types) or per-type values; types left out fall back to the
-  schema's limits. Values may exceed the schema's limits but not the Modbus protocol limits.
-- Add the `:if` schema option, allowing mappings to be conditionally supported at runtime
-  based on context. Unsupported mappings are short-circuited; they are neither read nor written
-  during `ModBoss.read/4` or `ModBoss.write/4`, and they are dropped from `ModBoss.encode/3`.
-- Add `unsupported_names` telemetry metadata to `[:modboss, :read, :stop]` /
-  `[:modboss, :write, :stop]` events—which includes names of mappings excluded because
-  their `:if` condition didn't evaluate to `true` for the provided context.
-- Add `gap_ranges` telemetry metadata to `[:modboss, :read, :stop]` events. This is a list of
-  `{type, starting_address, address_count}` tuples describing every gap bridged during the read
-  to reduce the overall number of batches required.
-- Add a `retries` measurement to `[:modboss, :read, :stop]`/`[:modboss, :write, :stop]`
-  events; indicates the number of `read_func`/`write_func` invocations that were not the
-  first attempt for their batch (because the first attempt failed).
 
 ### Removed
 
