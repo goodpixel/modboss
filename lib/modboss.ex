@@ -23,19 +23,21 @@ defmodule ModBoss do
   @typep mode :: :read | :write
   @typep access :: :readable | :writable | :any
 
-  @type read_func :: (Mapping.object_type(),
-                      starting_address :: Mapping.address(),
-                      count :: Mapping.count() ->
+  @type read_func :: (ModBoss.Mapping.object_type(),
+                      starting_address :: ModBoss.Mapping.address(),
+                      count :: ModBoss.Mapping.count() ->
                         {:ok, any()} | {:error, any()})
 
-  @type write_func :: (Mapping.object_type(),
-                       starting_address :: Mapping.address(),
+  @type write_func :: (ModBoss.Mapping.object_type(),
+                       starting_address :: ModBoss.Mapping.address(),
                        value_or_values :: any() ->
                          :ok | {:error, any()})
 
   @type values :: [{atom(), any()}] | %{atom() => any()}
 
-  @object_types [:holding_register, :input_register, :coil, :discrete_input]
+  # Modbus reference-number order (0x, 1x, 3x, 4x)
+  @object_types [:coil, :discrete_input, :input_register, :holding_register]
+  @object_type_order @object_types |> Enum.with_index() |> Map.new()
 
   @doc """
   Read from modbus using named mappings.
@@ -514,6 +516,47 @@ defmodule ModBoss do
       end)
     end)
     |> Enum.into(%{})
+  end
+
+  @doc """
+  List the mappings declared in a schema.
+
+  Returns a `ModBoss.Mapping` for every mapping in the schema sorted by object type
+  (`:coil`, `:discrete_input`, `:input_register`, `:holding_register`) and then by
+  starting address. Note that any `:if` callbacks in the schema will be evaluated,
+  so any required `context` needs to be supplied.
+
+  ## Opts
+    * `:context` — a map of arbitrary data passed to any `:if` callbacks declared in the
+      schema to determine whether each mapping is supported. Defaults to `%{}`.
+
+  ## Example
+
+      iex> ModBoss.mappings(MyDevice.Schema)
+      [
+        %ModBoss.Mapping{name: :foo, type: :holding_register, addresses: 1..1, supported: true},
+        %ModBoss.Mapping{name: :bar, type: :holding_register, addresses: 2..4, supported: true}
+      ]
+  """
+  @spec mappings(module(), keyword()) :: [ModBoss.Mapping.t()]
+  def mappings(module, opts \\ []) when is_atom(module) do
+    opts =
+      opts
+      |> Keyword.validate!([:context])
+      |> Enum.into(%{context: %{}})
+      |> validate!(:context)
+
+    module.__modboss_schema__()
+    |> Map.values()
+    |> Enum.sort_by(&{Map.fetch!(@object_type_order, &1.type), &1.starting_address})
+    |> Enum.map(fn mapping ->
+      %ModBoss.Mapping{
+        name: mapping.name,
+        type: mapping.type,
+        addresses: Mapping.address_range(mapping),
+        supported: Mapping.evaluate_support(mapping, opts.context).supported
+      }
+    end)
   end
 
   @doc """

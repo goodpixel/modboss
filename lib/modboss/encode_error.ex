@@ -16,7 +16,7 @@ defmodule ModBoss.EncodeError do
 
   @type t :: %__MODULE__{
           schema: module(),
-          name: ModBoss.Schema.Mapping.name(),
+          name: ModBoss.Mapping.name(),
           value: any(),
           reason: any()
         }

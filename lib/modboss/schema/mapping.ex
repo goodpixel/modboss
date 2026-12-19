@@ -1,18 +1,13 @@
 defmodule ModBoss.Schema.Mapping do
-  @moduledoc """
-  Struct representing a modbus mapping.
-  """
+  @moduledoc false
 
-  @type name() :: atom()
-  @type object_type :: :holding_register | :input_register | :coil | :discrete_input
-  @type address :: non_neg_integer()
-  @type count :: pos_integer()
+  # Internal representation of a mapping. See `ModBoss.Mapping` for the public struct.
 
   @type t() :: %__MODULE__{
-          name: name(),
-          type: object_type(),
-          starting_address: address(),
-          address_count: count(),
+          name: ModBoss.Mapping.name(),
+          type: ModBoss.Mapping.object_type(),
+          starting_address: ModBoss.Mapping.address(),
+          address_count: ModBoss.Mapping.count(),
           as: atom() | {module(), atom()},
           supported: boolean() | (map() -> boolean() | {false, any()}),
           requested: boolean(),

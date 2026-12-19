@@ -524,9 +524,7 @@ defmodule ModBoss.Schema do
         Map.get(__modboss_mapping_names__(), type, %{})
       end
 
-      @doc """
-      Returns the `ModBoss.Schema.Mapping` for the given modbus object `type` and `address`
-      """
+      @doc false
       def __modboss_mapping__(type, address) when type in @object_types and is_integer(address) do
         if name = __modboss_mapping_names__(type)[address] do
           Map.fetch!(__modboss_schema__(), name)

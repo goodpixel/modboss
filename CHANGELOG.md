@@ -22,9 +22,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add a `retries` measurement to `[:modboss, :read, :stop]`/`[:modboss, :write, :stop]`
   events; indicates the number of `read_func`/`write_func` invocations that were not the
   first attempt for their batch (because the first attempt failed).
+- Add `ModBoss.mappings/2` for listing the mappings declared in a schema. Returns
+  `ModBoss.Mapping` structs (name, type, address range, and whether the mapping is supported
+  for the given `:context`), sorted by object type and address.
 
 ### Changed
 
+- `ModBoss.Mapping` is now the public struct returned by `ModBoss.mappings/2`, with only
+  `:name`, `:type`, `:addresses`, and `:supported` fields. The struct ModBoss uses internally
+  was moved to `ModBoss.Schema.Mapping` and is no longer public.
 - Rename the `names` telemetry metadata to `requested_names` on
   `[:modboss, :read]`/`[:modboss, :write]` events.
 - Rename the `total_attempts` telemetry measurement to `callback_invocations`

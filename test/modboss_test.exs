@@ -3306,6 +3306,127 @@ defmodule ModBossTest do
     end
   end
 
+  describe "ModBoss.mappings/2" do
+    test "returns every mapping, sorted by object type (in Modbus order), then address" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 10..12, :hr_range
+          holding_register 2, :hr_single
+          input_register 5, :ir
+          discrete_input 7, :di
+          coil 3, :coil_b
+          coil 1, :coil_a
+        end
+      end
+      """)
+
+      assert ModBoss.mappings(schema) == [
+               %ModBoss.Mapping{name: :coil_a, type: :coil, addresses: 1..1, supported: true},
+               %ModBoss.Mapping{name: :coil_b, type: :coil, addresses: 3..3, supported: true},
+               %ModBoss.Mapping{
+                 name: :di,
+                 type: :discrete_input,
+                 addresses: 7..7,
+                 supported: true
+               },
+               %ModBoss.Mapping{
+                 name: :ir,
+                 type: :input_register,
+                 addresses: 5..5,
+                 supported: true
+               },
+               %ModBoss.Mapping{
+                 name: :hr_single,
+                 type: :holding_register,
+                 addresses: 2..2,
+                 supported: true
+               },
+               %ModBoss.Mapping{
+                 name: :hr_range,
+                 type: :holding_register,
+                 addresses: 10..12,
+                 supported: true
+               }
+             ]
+    end
+
+    test "evaluates `:if` conditions against `:context` to determine support" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :always
+          holding_register 2, :when_enabled, if: fn context -> context.enabled end
+          holding_register 3, :never, if: fn _context -> false end
+          holding_register 4, :custom_value, if: fn _context -> {false, :n_a} end
+        end
+      end
+      """)
+
+      supported = fn context ->
+        schema
+        |> ModBoss.mappings(context: context)
+        |> Enum.map(&{&1.name, &1.supported})
+      end
+
+      assert supported.(%{enabled: true}) == [
+               always: true,
+               when_enabled: true,
+               never: false,
+               custom_value: false
+             ]
+
+      assert supported.(%{enabled: false}) == [
+               always: true,
+               when_enabled: false,
+               never: false,
+               custom_value: false
+             ]
+    end
+
+    test "evaluates `:if` conditions against an empty context by default" do
+      schema = unique_module()
+
+      Code.compile_string("""
+      defmodule #{schema} do
+        use ModBoss.Schema
+
+        schema do
+          holding_register 1, :foo, if: fn context -> context == %{} end
+        end
+      end
+      """)
+
+      assert [%ModBoss.Mapping{supported: true}] = ModBoss.mappings(schema)
+    end
+
+    test "raises on duplicate opts" do
+      assert_raise ArgumentError, ~r/duplicate keys \[:context\]/, fn ->
+        ModBoss.mappings(FakeSchema, context: %{}, context: %{})
+      end
+    end
+
+    test "raises on unrecognized opts" do
+      assert_raise ArgumentError, ~r/unknown keys \[:max_gap\]/, fn ->
+        ModBoss.mappings(FakeSchema, max_gap: 5)
+      end
+    end
+
+    test "raises when `:context` isn't a map" do
+      assert_raise ArgumentError, ~r/Invalid option \[context: \[a: 1\]\]/, fn ->
+        ModBoss.mappings(FakeSchema, context: [a: 1])
+      end
+    end
+  end
+
   defp encode_and_set(device, schema, values) do
     {:ok, encoded} = ModBoss.encode(schema, values)
     set_objects(device, encoded)

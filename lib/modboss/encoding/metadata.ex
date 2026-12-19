@@ -23,9 +23,9 @@ defmodule ModBoss.Encoding.Metadata do
   alias ModBoss.Schema.Mapping
 
   @type t() :: %__MODULE__{
-          name: Mapping.name(),
-          type: Mapping.object_type(),
-          address_count: Mapping.count(),
+          name: ModBoss.Mapping.name(),
+          type: ModBoss.Mapping.object_type(),
+          address_count: ModBoss.Mapping.count(),
           context: map()
         }
 
