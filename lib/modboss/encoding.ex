@@ -135,7 +135,8 @@ defmodule ModBoss.Encoding do
   * Prepares zero or more characters to be stored in contiguous registers.
   * Up to 2 ASCII characters can be stored per register.
   * `0` is used as a terminator if fewer than the maximum characters are encoded.
-  * The `ModBoss.Mapping` is required in order to determine how many characters are supported.
+  * The `address_count` from `ModBoss.Encoding.Metadata` determines how many
+    characters are supported.
 
   ## Examples
 

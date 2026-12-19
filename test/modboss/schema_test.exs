@@ -1,8 +1,8 @@
 defmodule ModBoss.SchemaTest do
   use ExUnit.Case, async: true
 
-  alias ModBoss.Mapping
   alias ModBoss.Schema
+  alias ModBoss.Schema.Mapping
 
   @object_types [:holding_register, :input_register, :coil, :discrete_input]
 
@@ -484,7 +484,7 @@ defmodule ModBoss.SchemaTest do
   end
 
   describe "__modboss_mapping__/2" do
-    test "returns the ModBoss.Mapping for the given modbus object type/address" do
+    test "returns the ModBoss.Schema.Mapping for the given modbus object type/address" do
       module = unique_module()
 
       Code.compile_string("""
@@ -507,7 +507,7 @@ defmodule ModBoss.SchemaTest do
       assert %Mapping{name: :qux} = module.__modboss_mapping__(:discrete_input, 1)
     end
 
-    test "returns nil if no ModBoss.Mapping exists for the given modbus object type/address" do
+    test "returns nil if no ModBoss.Schema.Mapping exists for the given modbus object type/address" do
       module = unique_module()
 
       Code.compile_string("""

@@ -1,6 +1,6 @@
-defmodule ModBoss.MappingTest do
+defmodule ModBoss.Schema.MappingTest do
   use ExUnit.Case, async: true
-  alias ModBoss.Mapping
+  alias ModBoss.Schema.Mapping
   require Mapping
 
   describe "new/4" do
