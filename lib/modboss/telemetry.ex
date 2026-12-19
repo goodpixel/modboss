@@ -312,7 +312,9 @@ defmodule ModBoss.Telemetry do
   * `address_count` — number of addresses in the request.
   * `attempt` — which attempted callback invocation this is, from 1 up to `max_attempts`.
   * `max_attempts` — the configured maximum number of attempts for this callback.
-  * `result` — the raw `{:ok, value}`/`{:error, reason}` result for reads or
-    `:ok`/`{:error, reason}` result for writes.
+  * `result` — on `[:modboss, :read, :stop]`/`[:modboss, :write, :stop]`, the value
+    returned by `ModBoss.read/4` or `ModBoss.write/4`.
+    On `[:modboss, :read_callback, :stop]`/`[:modboss, :write_callback, :stop]`,
+    the raw value returned by `read_func` or `write_func`.
   """
 end

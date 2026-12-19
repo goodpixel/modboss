@@ -81,7 +81,7 @@ a `modbux_pid`, IP Address, etc.) to perform the read/write operations.
 
 For each batch, the read_func will be provided the object type
 (`:holding_register`, `:input_register`, `:coil`, or `:discrete_input`), the starting address,
-and the number of addresses to read. It must return either `{:ok, result}` or `{:error, message}`.
+and the number of addresses to read. It must return either `{:ok, result}` or `{:error, reason}`.
 
 ```elixir
 read_func = fn object_type, starting_address, count ->
@@ -92,7 +92,7 @@ end
 
 For each batch, the `write_func` will be provided the type of object (`:holding_register` or
 `:coil`), the starting address for the batch to be written, and a single value or list of values
-to write. It must return either `:ok` or `{:error, message}`.
+to write. It must return either `:ok` or `{:error, reason}`.
 
 ```elixir
 write_func = fn object_type, starting_address, value_or_values ->

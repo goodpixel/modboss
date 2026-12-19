@@ -16,7 +16,9 @@ defmodule ModBoss do
   alias ModBoss.DecodeError
   alias ModBoss.EncodeError
   alias ModBoss.Mapping
+  alias ModBoss.ReadError
   alias ModBoss.Schema
+  alias ModBoss.WriteError
 
   @typep mode :: :read | :write
   @typep access :: :readable | :writable | :any
@@ -45,7 +47,7 @@ defmodule ModBoss do
   For each batch, `read_func` will be called with the type of modbus object (`:holding_register`,
   `:input_register`, `:coil`, or `:discrete_input`), the starting address for the batch
   to be read, and the count of addresses to read from. It must return either `{:ok, result}`
-  or `{:error, message}`.
+  or `{:error, reason}`, where `reason` can be any term (see "Errors" below).
 
   If a single name is requested, the result will be an :ok tuple including the single result
   for that named mapping. If a list of names is requested, the result will be an :ok tuple
@@ -115,6 +117,22 @@ defmodule ModBoss do
   > To see exactly which gaps were bridged for a given read, check the
   > `gap_ranges` telemetry metadata—see `ModBoss.Telemetry` for details.
 
+  ## Errors
+
+  Returns an error tuple when:
+
+    * a decode function returns `{:error, reason}`. In this case, `reason` is
+      wrapped in a `ModBoss.DecodeError`.
+    * `read_func` returns `{:error, reason}` on its final attempt. In this case,
+      `reason` is wrapped in a `ModBoss.ReadError`, along with details about the
+      batch that failed.
+
+  Problems with the call itself or with the schema raise instead:
+
+    * `ArgumentError` for invalid opts or for unknown, duplicate, or unreadable mapping names.
+    * `ModBoss.DecodeError` for a decode function that isn't defined or that returns an
+      invalid response.
+
   ## Examples
 
       read_func = fn object_type, starting_address, count ->
@@ -151,7 +169,7 @@ defmodule ModBoss do
       {:ok, %{foo: [75], bar: [16706, 17152]}}
   """
   @spec read(module(), atom() | [atom()], read_func(), keyword()) ::
-          {:ok, any()} | {:error, DecodeError.t() | any()}
+          {:ok, any()} | {:error, ReadError.t() | DecodeError.t()}
   def read(module, name_or_names, read_func, opts \\ []) do
     {names, opts} = evaluate_read_opts(module, name_or_names, opts)
 
@@ -303,8 +321,20 @@ defmodule ModBoss do
       }
 
       case result do
-        {:ok, batch_values} -> {:cont, {{:ok, Map.merge(values, batch_values)}, updated_stats}}
-        {:error, error} -> {:halt, {{:error, error}, updated_stats}}
+        {:ok, batch_values} ->
+          {:cont, {{:ok, Map.merge(values, batch_values)}, updated_stats}}
+
+        {:error, reason} ->
+          error = %ReadError{
+            schema: module,
+            object_type: first_mapping.type,
+            starting_address: starting_address,
+            address_count: address_count,
+            attempts: callback_attempts,
+            reason: reason
+          }
+
+          {:halt, {{:error, error}, updated_stats}}
       end
     end)
   end
@@ -438,6 +468,12 @@ defmodule ModBoss do
       determining runtime support of particular mappings. Defaults to `%{}`. Mappings
       determined to be unsupported are skipped—neither encoded nor included in the result.
 
+  ## Errors
+
+  Returns `{:error, %ModBoss.EncodeError{}}` when an encode function returns
+  `{:error, reason}`. However, when given invalid arguments or when encoding returns an invalid
+  response, an error will be raised in the same manner as for `write/4`.
+
   ## Example
 
       iex> ModBoss.encode(MyDevice.Schema, foo: "Yay")
@@ -488,7 +524,8 @@ defmodule ModBoss do
 
   For each batch, `write_func` will be called with the type of object (`:holding_register` or
   `:coil`), the starting address for the batch to be written, and a list of values to write.
-  It must return either `:ok` or `{:error, message}`.
+  It must return either `:ok` or `{:error, reason}`, where `reason` can be any term (see
+  "Errors" below).
 
   > #### Batch values {: .info}
   >
@@ -521,6 +558,22 @@ defmodule ModBoss do
       like firmware version or hardware revision, and for identifying which
       device or connection a request belongs to in telemetry handlers.
 
+  ## Errors
+
+  Returns an error tuple when:
+
+    * an encode function returns `{:error, reason}`. In this case, `reason` is
+      wrapped in a `ModBoss.EncodeError`.
+    * `write_func` returns `{:error, reason}` on its final attempt. In this case,
+      `reason` is wrapped in a `ModBoss.WriteError`, along with details about the
+      batch that failed. *Batches before the failed one may already have been written.*
+
+  Problems with the call itself or with the schema raise instead:
+
+    * `ArgumentError` for invalid opts or for unknown, duplicate, or unwritable mapping names.
+    * `ModBoss.EncodeError` for an encode function that isn't defined or returns an invalid
+      response.
+
   ## Example
 
       write_func = fn object_type, starting_address, value_or_values ->
@@ -532,7 +585,7 @@ defmodule ModBoss do
       :ok
   """
   @spec write(module(), values(), write_func(), keyword()) ::
-          :ok | {:error, EncodeError.t() | any()}
+          :ok | {:error, WriteError.t() | EncodeError.t()}
   def write(module, values, write_func, opts \\ [])
       when is_atom(module) and is_function(write_func) do
     names = get_keys(values)
@@ -672,8 +725,20 @@ defmodule ModBoss do
       }
 
       case result do
-        :ok -> {:cont, {:ok, updated_stats}}
-        {:error, error} -> {:halt, {{:error, error}, updated_stats}}
+        :ok ->
+          {:cont, {:ok, updated_stats}}
+
+        {:error, reason} ->
+          error = %WriteError{
+            schema: module,
+            object_type: first.type,
+            starting_address: first.starting_address,
+            address_count: address_count,
+            attempts: attempts,
+            reason: reason
+          }
+
+          {:halt, {{:error, error}, updated_stats}}
       end
     end)
   end
@@ -842,7 +907,7 @@ defmodule ModBoss do
     Enum.reduce_while(chunked_mappings, {:ok, []}, fn chunk, {:ok, acc} ->
       case encode_mappings(schema, chunk, context) do
         {:ok, chunk} -> {:cont, {:ok, [chunk | acc]}}
-        {:error, message} -> {:halt, {:error, message}}
+        {:error, error} -> {:halt, {:error, error}}
       end
     end)
     |> case do

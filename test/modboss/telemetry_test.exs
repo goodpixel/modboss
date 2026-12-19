@@ -428,14 +428,16 @@ defmodule ModBoss.TelemetryTest do
 
     test "emits stop with error result when read_func returns an error", %{device: _device} do
       failing_read_func = fn _type, _addr, _count -> {:error, "connection refused"} end
-      {:error, "connection refused"} = ModBoss.read(TestSchema, :foo, failing_read_func)
+
+      assert {:error, %ModBoss.ReadError{reason: "connection refused"} = error} =
+               ModBoss.read(TestSchema, :foo, failing_read_func)
 
       assert_receive {:telemetry, [:modboss, :read, :start], _, _}
 
       assert_receive {:telemetry, [:modboss, :read, :stop], stop_measurements, read_metadata}
       assert read_metadata.schema == TestSchema
       assert read_metadata.requested_names == [:foo]
-      assert read_metadata.result == {:error, "connection refused"}
+      assert read_metadata.result == {:error, error}
 
       # The plan (1 batch) is still fully known even though the callback failed
       assert stop_measurements.batches == 1
@@ -485,16 +487,23 @@ defmodule ModBoss.TelemetryTest do
         end
       end
 
-      {:error, "timeout"} =
-        ModBoss.read(
-          schema,
-          [:alpha, :bravo, :charlie, :delta, :echo, :golf],
-          failing_on_second,
-          max_gap: 5
-        )
+      assert {:error, error} =
+               ModBoss.read(
+                 schema,
+                 [:alpha, :bravo, :charlie, :delta, :echo, :golf],
+                 failing_on_second,
+                 max_gap: 5
+               )
+
+      assert %ModBoss.ReadError{
+               object_type: :holding_register,
+               starting_address: 6,
+               address_count: 5,
+               reason: "timeout"
+             } = error
 
       assert_receive {:telemetry, [:modboss, :read, :stop], measurements, metadata}
-      assert metadata.result == {:error, "timeout"}
+      assert metadata.result == {:error, error}
       assert metadata.gap_ranges == [{:holding_register, 2, 2}, {:holding_register, 7, 3}]
 
       # 4 batches were planned...
@@ -772,12 +781,13 @@ defmodule ModBoss.TelemetryTest do
         {:error, "device busy"}
       end
 
-      {:error, "device busy"} = ModBoss.write(TestSchema, [baz: 1], failing_write_func)
+      assert {:error, %ModBoss.WriteError{reason: "device busy"} = error} =
+               ModBoss.write(TestSchema, [baz: 1], failing_write_func)
 
       assert_receive {:telemetry, [:modboss, :write, :start], _, _}
 
       assert_receive {:telemetry, [:modboss, :write, :stop], stop_measurements, write_metadata}
-      assert write_metadata.result == {:error, "device busy"}
+      assert write_metadata.result == {:error, error}
       assert stop_measurements.batches == 1
       assert stop_measurements.callback_invocations == 1
 
@@ -814,11 +824,18 @@ defmodule ModBoss.TelemetryTest do
         end
       end
 
-      {:error, "timeout"} =
-        ModBoss.write(schema, [first: 1, second: 2, third: 3], failing_on_second)
+      assert {:error, error} =
+               ModBoss.write(schema, [first: 1, second: 2, third: 3], failing_on_second)
+
+      assert %ModBoss.WriteError{
+               object_type: :holding_register,
+               starting_address: 2,
+               address_count: 1,
+               reason: "timeout"
+             } = error
 
       assert_receive {:telemetry, [:modboss, :write, :stop], measurements, metadata}
-      assert metadata.result == {:error, "timeout"}
+      assert metadata.result == {:error, error}
 
       # 3 batches were planned...
       assert measurements.batches == 3

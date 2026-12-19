@@ -59,6 +59,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   Use `Exception.message/1` for the previous message text.
 - Schema bugs in encode/decode functions now raise `ModBoss.EncodeError` or `ModBoss.DecodeError`
   instead of returning an error tuple.
+- When `read_func`/`write_func` returns `{:error, reason}` on its final attempt,
+  `ModBoss.read/4` now returns `{:error, %ModBoss.ReadError{}}` and `ModBoss.write/4` returns
+  `{:error, %ModBoss.WriteError{}}`, instead of the callback's error tuple as-is. The structs
+  carry the original `reason` along with the failed batch's object type, starting address,
+  address count, and number of attempts. Per-callback telemetry events still report the
+  callback's raw result.
 
 ### Removed
 

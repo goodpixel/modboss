@@ -2197,7 +2197,19 @@ defmodule ModBossTest do
 
       flaky_read = flakify(read_func(device), fn -> {:error, "flaky"} end, flakes: 2)
 
-      assert {:error, "flaky"} = ModBoss.read(FakeSchema, :foo, flaky_read, max_attempts: 2)
+      assert {:error, error} = ModBoss.read(FakeSchema, :foo, flaky_read, max_attempts: 2)
+
+      assert error == %ModBoss.ReadError{
+               schema: FakeSchema,
+               object_type: :holding_register,
+               starting_address: 1,
+               address_count: 1,
+               attempts: 2,
+               reason: "flaky"
+             }
+
+      assert Exception.message(error) ==
+               "Failed to read 1 :holding_register object(s) starting at address 1 after 2 attempt(s). flaky"
     end
 
     test "max_attempts retries are per-callback, not per-operation" do
@@ -3065,7 +3077,20 @@ defmodule ModBossTest do
 
       flaky_write = flakify(write_func(device), fn -> {:error, "flaky"} end, flakes: 2)
 
-      {:error, "flaky"} = ModBoss.write(FakeSchema, [baz: 99], flaky_write, max_attempts: 2)
+      assert {:error, error} =
+               ModBoss.write(FakeSchema, [baz: 99], flaky_write, max_attempts: 2)
+
+      assert error == %ModBoss.WriteError{
+               schema: FakeSchema,
+               object_type: :holding_register,
+               starting_address: 3,
+               address_count: 1,
+               attempts: 2,
+               reason: "flaky"
+             }
+
+      assert Exception.message(error) ==
+               "Failed to write 1 :holding_register object(s) starting at address 3 after 2 attempt(s). flaky"
     end
 
     test "max_attempts does not retry on raise" do
