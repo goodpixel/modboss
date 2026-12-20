@@ -50,7 +50,12 @@ defmodule ModBoss.MixProject do
     [
       main: "readme",
       logo: "assets/boss-t.png",
-      extras: ["README.md": [title: "Overview"]],
+      extra_section: "GUIDES",
+      extras: [
+        "CHANGELOG.md",
+        "README.md": [title: "Overview"]
+      ],
+      skip_undefined_reference_warnings_on: ["CHANGELOG.md"],
       assets: %{"assets" => "assets"},
       source_url: @source_url,
       source_ref: "v#{@version}"
@@ -59,6 +64,7 @@ defmodule ModBoss.MixProject do
 
   def package do
     [
+      maintainers: ["Ben Coppock"],
       licenses: ["MIT"],
       links: %{"GitHub" => "https://github.com/goodpixel/modboss"}
     ]

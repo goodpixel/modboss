@@ -33,7 +33,7 @@ defmodule ModBoss do
                        value_or_values :: raw_value() | [raw_value()] ->
                          :ok | {:error, any()})
 
-  @type values :: [{atom(), any()}] | %{atom() => any()}
+  @type values :: [{ModBoss.Mapping.name(), any()}] | %{ModBoss.Mapping.name() => any()}
 
   @typedoc "A raw Modbus value: `0..65535` for registers, `0` or `1` for coils and discrete inputs."
   @type raw_value :: non_neg_integer()
@@ -135,11 +135,8 @@ defmodule ModBoss do
       `reason` is wrapped in a `ModBoss.ReadError`, along with details about the
       batch that failed.
 
-  Problems with the call itself or with the schema raise instead:
-
-    * `ArgumentError` for invalid opts or for unknown, duplicate, or unreadable mapping names.
-    * `ModBoss.DecodeError` for a decode function that isn't defined or that returns an
-      invalid response.
+  Raises a `ModBoss.DecodeError` for a decode function that isn't defined or that returns an
+  invalid response.
 
   ## Examples
 
@@ -176,7 +173,12 @@ defmodule ModBoss do
       ModBoss.read(SchemaModule, [:foo, :bar], read_func, decode: false)
       {:ok, %{foo: [75], bar: [16706, 17152]}}
   """
-  @spec read(module(), atom() | [atom()], read_func(), keyword()) ::
+  @spec read(
+          module(),
+          ModBoss.Mapping.name() | [ModBoss.Mapping.name()] | :all,
+          read_func(),
+          keyword()
+        ) ::
           {:ok, any()} | {:error, ReadError.t() | DecodeError.t()}
   def read(module, name_or_names, read_func, opts \\ []) do
     {names, opts} = evaluate_read_opts(module, name_or_names, opts)
@@ -479,8 +481,10 @@ defmodule ModBoss do
   ## Errors
 
   Returns `{:error, %ModBoss.EncodeError{}}` when an encode function returns
-  `{:error, reason}`. However, when given invalid arguments or when encoding returns an invalid
-  response, an error will be raised in the same manner as for `write/4`.
+  `{:error, reason}`.
+
+  Raises a `ModBoss.EncodeError` for an encode function that isn't defined or that returns an
+  invalid response.
 
   ## Example
 
@@ -720,11 +724,8 @@ defmodule ModBoss do
       `reason` is wrapped in a `ModBoss.WriteError`, along with details about the
       batch that failed. *Batches before the failed one may already have been written.*
 
-  Problems with the call itself or with the schema raise instead:
-
-    * `ArgumentError` for invalid opts or for unknown, duplicate, or unwritable mapping names.
-    * `ModBoss.EncodeError` for an encode function that isn't defined or returns an invalid
-      response.
+  Raises a `ModBoss.EncodeError` for an encode function that isn't defined or that returns an
+  invalid response.
 
   ## Example
 
