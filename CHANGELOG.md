@@ -25,6 +25,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Add `ModBoss.mappings/2` for listing the mappings declared in a schema. Returns
   `ModBoss.Mapping` structs (name, type, address range, and whether the mapping is supported
   for the given `:context`), sorted by object type and address.
+- Add `ModBoss.decode/3`, the inverse of `ModBoss.encode/3`. Decodes a map of
+  `{type, address}` objects into values keyed by mapping name without actually reading them.
+  Works for write-only mappings that define a decode function.
 
 ### Changed
 
