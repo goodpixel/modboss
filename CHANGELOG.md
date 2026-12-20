@@ -44,23 +44,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `:max_batch_reads`/`:max_batch_writes` schema options now use singular
   object type keys (e.g. `max_batch_reads: [holding_register: 100]`)
   instead of plural ones (e.g. `max_batch_reads: [holding_registers: 100]`).
-- Unrecognized or duplicate keys, and values that aren't positive integers within
-  the Modbus protocol limits, in `:max_batch_reads`/`:max_batch_writes` now raise a
-  `CompileError` (previously unrecognized and duplicate keys were silently ignored, and
-  invalid values were used as-is).
-- Unrecognized or duplicate options to `use ModBoss.Schema` now raise an `ArgumentError`
-  instead of being silently ignored.
-- Unrecognized or duplicate opts passed to `ModBoss.read/4`, `ModBoss.write/4`, and
-  `ModBoss.encode/3` now raise an `ArgumentError` (previously a `RuntimeError` for
-  unrecognized opts; duplicates were accepted).
-- Duplicate object types in `:max_gap` now raise an `ArgumentError` (previously the last one
-  won), and errors for unrecognized types list the valid ones.
-- Invalid values for `:max_gap`, `:max_attempts`, and `:context`, and mappings that exceed
-  the max batch size, now raise an `ArgumentError` instead of a `RuntimeError`.
+- Invalid schema options, including invalid `:max_batch_reads`/`:max_batch_writes` keys or
+  values, now fail at compile time instead of being silently ignored.
 - Unknown mapping names, and mappings that aren't readable (for `ModBoss.read/4`) or
-  writable (for `ModBoss.write/4`), now raise an `ArgumentError` instead of returning an
-  error tuple. Duplicate mapping names passed to `ModBoss.read/4`, `ModBoss.write/4`, or
-  `ModBoss.encode/3` also raise an `ArgumentError` (previously they were accepted).
+  writable (for `ModBoss.write/4`), now raise instead of returning an error tuple.
 - Encode/decode functions may now return `{:error, reason}` with any `reason`, not just a string.
 - When an encode/decode function returns `{:error, reason}`, `ModBoss.read/4` now returns
   `{:error, %ModBoss.DecodeError{}}`, and `ModBoss.write/4` and `ModBoss.encode/3`
